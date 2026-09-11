@@ -2,9 +2,7 @@
 import asyncio
 import json
 import os
-import subprocess
 import sys
-import threading
 import time
 
 import pytest
@@ -233,96 +231,54 @@ def test_urls_to_audio_with_drive_upload_succeeds(tmp_path, stubbed, monkeypatch
     assert job["drive"]["status"] == "uploaded"
 
 
-# --- idle shutdown ------------------------------------------------------------
-# The server used to outlive its client indefinitely: a stdio pipe only reaches
-# EOF when the client *process* exits, and a parked Claude session keeps it open
-# for days. Eight servers were resident at once on 2026-09-11.
+# --- source reload -------------------------------------------------------------
+# A stdio server lives until its client closes the pipe, which for a Claude
+# session can be days; without this, an edit to audio_jobs.py never reaches it.
 
 
-def test_idle_exit_fires_when_the_client_goes_quiet():
-    fired = threading.Event()
-    idle = mcp_server._IdleExit(timeout=0.05, is_busy=lambda: False,
-                                exit_fn=fired.set, interval=0.01)
-    idle.start()
-    assert fired.wait(5), "watchdog never fired on an idle server"
+def _temp_module(tmp_path, monkeypatch, name, body):
+    path = tmp_path / f"{name}.py"
+    path.write_text(body)
+    # Same-second rewrites would share an mtime; push it explicitly.
+    os.utime(path, (time.time() - 10, time.time() - 10))
+    monkeypatch.syspath_prepend(str(tmp_path))  # reload() needs the spec to stay findable
+    return __import__(name), path
 
 
-def test_idle_exit_holds_off_while_a_job_runs():
-    busy = True
-    idle = mcp_server._IdleExit(timeout=0.05, is_busy=lambda: busy, exit_fn=lambda: None,
-                                interval=0.01)
-    time.sleep(0.1)
-    assert idle.expired() is False, "exited out from under a running job"
-    busy = False
-    assert idle.idle_seconds() < 0.05, "a busy check should count as activity"
-    time.sleep(0.1)
-    assert idle.expired() is True
+def test_reloader_picks_up_a_source_change(tmp_path, monkeypatch):
+    mod, path = _temp_module(tmp_path, monkeypatch, "dab_reload_probe", "VALUE = 1\n")
+    reloader = mcp_server._Reloader([mod])
+    assert reloader.reload_if_changed() == []
+    path.write_text("VALUE = 2\n")
+    assert reloader.reload_if_changed() == ["dab_reload_probe"]
+    assert mod.VALUE == 2
+    assert reloader.reload_if_changed() == [], "mtime not recorded after reload"
 
 
-def test_idle_exit_disabled_by_zero_timeout():
-    fired = threading.Event()
-    idle = mcp_server._IdleExit(timeout=0, is_busy=lambda: False, exit_fn=fired.set, interval=0.01)
-    idle.start()
-    assert idle.started is False
-    assert idle.expired() is False
-    assert not fired.wait(0.2)
+def test_reloader_keeps_loaded_code_when_the_edit_is_broken(tmp_path, monkeypatch):
+    mod, path = _temp_module(tmp_path, monkeypatch, "dab_reload_broken", "VALUE = 1\n")
+    reloader = mcp_server._Reloader([mod])
+    path.write_text("VALUE = (\n")
+    assert reloader.reload_if_changed() == []
+    assert mod.VALUE == 1
 
 
-def test_idle_timeout_env_parsing(monkeypatch):
-    monkeypatch.delenv(mcp_server.IDLE_TIMEOUT_ENV, raising=False)
-    assert mcp_server.idle_timeout_from_env() == mcp_server.DEFAULT_IDLE_TIMEOUT
-    monkeypatch.setenv(mcp_server.IDLE_TIMEOUT_ENV, "30")
-    assert mcp_server.idle_timeout_from_env() == 30.0
-    monkeypatch.setenv(mcp_server.IDLE_TIMEOUT_ENV, "0")
-    assert mcp_server.idle_timeout_from_env() == 0.0
-    monkeypatch.setenv(mcp_server.IDLE_TIMEOUT_ENV, "soon")
-    assert mcp_server.idle_timeout_from_env() == mcp_server.DEFAULT_IDLE_TIMEOUT
+def test_pipeline_reloader_reloads_audio_jobs_last():
+    names = [m.__name__ for m in mcp_server._pipeline_reloader().modules]
+    assert names[-1] == "audio_jobs"
+    assert "llm_fallback" in names
 
 
-def test_build_server_does_not_start_the_watchdog(tmp_path, stubbed):
+def test_worker_reloads_before_each_job(tmp_path, stubbed):
+    calls = []
+
+    class Spy:
+        def reload_if_changed(self):
+            calls.append(1)
+            return []
+
     server = mcp_server.build_server(str(tmp_path))
-    assert server.idle_exit.started is False
-
-
-def test_tool_call_resets_the_idle_clock(tmp_path, stubbed):
-    server = mcp_server.build_server(str(tmp_path))
-    time.sleep(0.05)
-    before = server.idle_exit.idle_seconds()
-    assert before >= 0.05
-    _call(server, "list_voices", {})
-    assert server.idle_exit.idle_seconds() < before
-
-
-def test_worker_stays_busy_until_the_job_finishes(tmp_path, stubbed):
-    server = mcp_server.build_server(str(tmp_path), idle_timeout=0)
+    server._worker.reloader = Spy()
     out = _payload(_call(server, "text_to_audio", {"text": "Hello there."}))
     _wait_done(server, out["job_id"])
-    deadline = time.time() + 5
-    while server.idle_exit.is_busy() and time.time() < deadline:
-        time.sleep(0.01)
-    assert server.idle_exit.is_busy() is False
-
-
-def test_server_process_exits_while_its_client_holds_the_pipe_open(tmp_path):
-    """End-to-end: the leak itself. stdin never closes, the server quits anyway."""
-    env = dict(os.environ, DAB_MCP_IDLE_TIMEOUT="2")
-    repo = os.path.join(os.path.dirname(__file__), "..")
-    proc = subprocess.Popen([sys.executable, os.path.join(repo, "mcp_server.py"),
-                             "--data-dir", str(tmp_path)],
-                            cwd=repo, env=env, text=True, bufsize=1,
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE)
-    try:
-        proc.stdin.write(json.dumps({
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2024-11-05", "capabilities": {},
-                       "clientInfo": {"name": "test", "version": "0"}}}) + "\n")
-        proc.stdin.flush()
-        assert '"result"' in proc.stdout.readline(), "server never completed the handshake"
-        # stdin deliberately stays open, exactly as a parked client leaves it.
-        proc.wait(timeout=30)
-        assert proc.returncode == 0
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-        proc.wait()
+    assert calls == [1]
