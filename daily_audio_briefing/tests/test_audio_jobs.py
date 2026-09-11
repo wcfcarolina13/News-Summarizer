@@ -65,6 +65,19 @@ GOOD_HTML = """<html><head><title>Good Page</title></head><body>
 
 SHORT_HTML = "<html><head><title>Tiny</title></head><body><article><p>Too short.</p></article></body></html>"
 
+# Webflow nests the article body in <aside> and ships a paragraph-less
+# <div class="content"> for layout. Stripping chrome first threw the piece away,
+# and the "content" class short circuited the main-element chain before <body>.
+WEBFLOW_HTML = """<html><head><title>Webflow Page</title></head><body>
+<nav><p>Navigation text that is long enough to clear the paragraph minimum here.</p></nav>
+<div class="content w-container"><h2>decoy container with no paragraphs</h2></div>
+<aside>
+<p>This is the first real paragraph of the Webflow article and it is longer than fifty characters.</p>
+<p>This is the second real paragraph of the Webflow article and it is also longer than fifty chars.</p>
+</aside>
+<footer><p>Footer boilerplate that is also long enough to clear the paragraph minimum.</p></footer>
+</body></html>"""
+
 
 def test_strip_utm():
     assert audio_jobs.strip_utm("https://a.b/c?utm_source=x&id=1&utm_medium=y") == "https://a.b/c?id=1"
@@ -91,6 +104,40 @@ def test_fetch_articles_too_short_is_recorded_not_dropped(monkeypatch):
     arts = audio_jobs.fetch_articles(["https://x.y/short"])
     assert arts[0]["content"] == ""
     assert "too short" in arts[0]["error"]
+
+
+def test_fetch_articles_recovers_body_nested_in_aside(monkeypatch):
+    """Webflow-shaped page: the article survives the chrome strip."""
+    monkeypatch.setattr(audio_jobs.requests, "get", lambda url, **kw: _Resp(WEBFLOW_HTML))
+    a = audio_jobs.fetch_articles(["https://x.y/webflow"])[0]
+    assert a["error"] is None
+    assert "first real paragraph" in a["content"]
+    assert "second real paragraph" in a["content"]
+
+
+def test_aside_recovery_still_drops_nav_and_footer():
+    """The retry keeps <aside>/<header> but never re-admits menus or footers."""
+    _, content = audio_jobs._extract_article(WEBFLOW_HTML)
+    assert "Navigation text" not in content
+    assert "Footer boilerplate" not in content
+
+
+def test_paragraphless_container_does_not_short_circuit():
+    """A class="content" div holding no <p> must not win over <body>."""
+    _, content = audio_jobs._extract_article(WEBFLOW_HTML)
+    assert "decoy container" not in content
+    assert content.strip()
+
+
+def test_empty_title_tag_falls_through_to_h1():
+    """Webflow ships <title></title>; the <h1> must win, not the empty tag."""
+    html = ("<html><head><title></title></head><body><article>"
+            "<h1>The Real Headline</h1>"
+            "<p>This is a real paragraph of the article, comfortably over fifty characters.</p>"
+            "</article></body></html>")
+    title, content = audio_jobs._extract_article(html)
+    assert title == "The Real Headline"
+    assert "real paragraph" in content
 
 
 def test_fetch_articles_http_error_is_recorded(monkeypatch):

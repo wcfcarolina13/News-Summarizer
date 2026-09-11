@@ -5,6 +5,17 @@ All notable changes to the Daily Audio Briefing, newest first. Format follows
 deployed from the working tree, so entries are dated rather than tied to release
 tags.
 
+## 2026-09-11 (article extraction)
+
+### Fixed
+- **An article whose body is nested in `<aside>` no longer extracts to nothing.** `audio_jobs._extract_article` decomposed `nav/header/footer/aside` *before* choosing the main element, so a Webflow template — which wraps the post body in `<aside>` — lost 167 of its 168 `<p>` tags and failed the job outright with "No article content could be fetched. Check URLs." Compounding it, the main-element chain (`article` -> `main` -> `class~=content|article|post` -> `body`) accepted the first *matching* element rather than the first one holding prose, and Webflow ships a paragraph-less `<div class="content w-container">` for layout that short circuited the chain before `body` was ever reached. Extraction now skips candidates with no qualifying paragraphs, and runs a second pass that keeps `<header>`/`<aside>`, preferring it when it yields more than 2x the chrome-stripped pass (stripping can only remove text, so a large gain means those tags held the article). `<nav>` and `<footer>` moved to the never-prose list so the retry cannot re-admit menus or cookie notices. A live cleansery.com post goes 0 -> 36,193 chars; squareman.substack.com is unchanged at 14,545.
+- **An empty `<title>` no longer beats a usable `<h1>`.** Same family as the bug above: `soup.find('title') or soup.find('h1')` falls through only on `None`, so Webflow's `<title></title>` (filled in client-side) won, the article kept its URL as its title, and `combine_articles` then had the URL read aloud as the opening line of the audio. Title selection now takes the first candidate with non-empty text. Verified on the same cleansery.com post: title goes from the raw URL to "Live Shopping + Your Own Beauty Brand = The New Influencer Playbook". Test: `test_empty_title_tag_falls_through_to_h1`.
+- Tests: `test_fetch_articles_recovers_body_nested_in_aside`, `test_aside_recovery_still_drops_nav_and_footer`, `test_paragraphless_container_does_not_short_circuit` in `tests/test_audio_jobs.py`. 238 passing.
+
+### Known issues
+- **Medium-hosted posts return HTTP 403 to the pipeline's fetcher** (`blog.startupstash.com` reproduced 2026-09-11 — a 5,019-char block page). Unrelated to the extraction bug above and not addressed here; Firecrawl retrieves these fine, so the workaround is to scrape and feed `text_to_audio`.
+- **The `dab-mcp` server imports `audio_jobs` once at start and does not hot-reload.** After editing pipeline code, reconnect the MCP server or its jobs keep running the old module — the same trap the scheduler daemon has.
+
 ## 2026-09-03 (LLM chain review)
 
 - **refactor(rss): verbatim feeds have one source of truth.** Removed the hardcoded `VERBATIM_FEEDS` domain allowlist and `_is_verbatim_feed()` from `source_fetcher.py`; `_fetch_rss` now honours only the per-source `"verbatim": true` flag (the "Verbatim" checkbox on an RSS row in Edit Content Sources). Before, The Innermost Loop was verbatim via the allowlist while its checkbox showed unchecked. The flag is now set on that feed in both live `sources.json` copies (repo dev-mode file the daemon reads, and Application Support). Behaviour unchanged.

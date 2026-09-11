@@ -132,27 +132,67 @@ def strip_utm(url):
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), parts.fragment))
 
 
+# Tags that never hold article prose, versus layout chrome that usually doesn't
+# but sometimes wraps the whole piece (Webflow templates nest the body in
+# <aside>; some themes use <header>). Only the latter are kept on the retry --
+# <nav> and <footer> never hold the article, so letting them back in would just
+# read menus and cookie notices aloud.
+_NEVER_PROSE_TAGS = ['script', 'style', 'iframe', 'nav', 'footer']
+_CHROME_TAGS = ['header', 'aside']
+
+
+def _paragraph_text(elem):
+    """Joined text of an element's paragraphs worth reading aloud."""
+    return '\n\n'.join(
+        p.get_text(strip=True) for p in elem.find_all('p')
+        if len(p.get_text(strip=True)) > MIN_PARAGRAPH_CHARS
+    )
+
+
+def _extract_body(soup, *, strip_chrome):
+    """Paragraph text from the main element of an already-parsed document.
+
+    Candidates are tried in order of specificity, but a candidate that holds no
+    paragraphs is skipped rather than accepted: Webflow ships a decoy
+    <div class="content w-container"> for layout, and taking it would short
+    circuit the chain before <body> and yield nothing.
+    """
+    drop = _NEVER_PROSE_TAGS + (_CHROME_TAGS if strip_chrome else [])
+    for elem in soup.find_all(drop):
+        elem.decompose()
+    candidates = (
+        soup.find('article'), soup.find('main'),
+        soup.find(class_=re.compile(r'content|article|post', re.I)),
+        soup.find('body'),
+    )
+    for main_elem in candidates:
+        if main_elem is None:
+            continue
+        text = _paragraph_text(main_elem)
+        if text.strip():
+            return text
+    return ""
+
+
 def _extract_article(html):
     """(title, content) using the reading-list dialog's rules."""
     soup = BeautifulSoup(html, 'html.parser')
     title = ""
-    title_elem = soup.find('title') or soup.find('h1')
-    if title_elem:
-        title = title_elem.get_text(strip=True)
-    for elem in soup.find_all(['script', 'style', 'nav', 'header', 'footer', 'aside', 'iframe']):
-        elem.decompose()
-    main_elem = (
-        soup.find('article') or soup.find('main') or
-        soup.find(class_=re.compile(r'content|article|post', re.I)) or
-        soup.find('body')
-    )
-    content = ""
-    if main_elem:
-        paragraphs = main_elem.find_all('p')
-        content = '\n\n'.join(
-            p.get_text(strip=True) for p in paragraphs
-            if len(p.get_text(strip=True)) > MIN_PARAGRAPH_CHARS
-        )
+    # An empty-but-present <title> must not win over a usable <h1>: Webflow ships
+    # <title></title> and fills it in via JS, which left the article titled with
+    # its own URL -- and the URL then got read aloud as the opening line.
+    for cand in (soup.find('title'), soup.find('h1')):
+        if cand is not None and cand.get_text(strip=True):
+            title = cand.get_text(strip=True)
+            break
+    content = _extract_body(soup, strip_chrome=True)
+    # Chrome stripping can only ever remove text, so if keeping <aside>/<header>
+    # yields dramatically more, those tags were wrapping the article itself
+    # (Webflow does this). Short-lived nav/footer paragraphs rarely clear
+    # MIN_PARAGRAPH_CHARS, so a normal page does not trip the 2x margin.
+    kept = _extract_body(BeautifulSoup(html, 'html.parser'), strip_chrome=False)
+    if len(kept.strip()) > 2 * len(content.strip()):
+        content = kept
     return title, content
 
 
