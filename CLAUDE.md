@@ -25,7 +25,7 @@ All source files are in `daily_audio_briefing/`.
 | `web_app.py` | ~2850 | Flask web dashboard (scheduler, extraction, audio) — **NEVER read in full.** Use grep. |
 | `server_scheduler.py` | ~80 | Flask-integrated scheduler for cloud deployment |
 | `audio_jobs.py` | ~406 | Tk-free audio pipeline core (fetch → clean → combine → TTS); used by GUI dialogs and MCP server |
-| `mcp_server.py` | ~233 | stdio MCP server (`dab-mcp`): text/urls → audio jobs, status, voices; `--install` writes client config |
+| `mcp_server.py` | ~400 | stdio MCP server (`dab-mcp`): text/urls → audio jobs, status, voices; `--install` writes client config; `_IdleExit` quits after `DAB_MCP_IDLE_TIMEOUT` (7200s) idle so clients do not stack up servers |
 | `job_store.py` | ~90 | JSON job records under `<data_dir>/jobs/` |
 | `mcp_config.py` | ~87 | Builds/merges the MCP client config for Claude Code + Claude Desktop |
 
