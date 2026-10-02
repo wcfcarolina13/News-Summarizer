@@ -246,7 +246,21 @@ _LOCAL_ENABLED = os.environ.get("ENABLE_LOCAL_FALLBACK", "1").lower() in ("1", "
 # Passing a gemini_model is no longer enough to trigger a paid call; you must
 # ALSO explicitly opt in with ENABLE_GEMINI=1. This makes zero-spend the default
 # regardless of any budget value in .env / api_usage.json.
-_GEMINI_ENABLED = os.environ.get("ENABLE_GEMINI", "0").lower() in ("1", "true", "yes")
+#
+# Since 2026-10-01 no default code path constructs a Gemini model at all
+# (audio_jobs._configure_gemini, SourceFetcher._get_model, get_youtube_news.
+# setup_gemini and the GUI all return None unless ENABLE_GEMINI=1), so this
+# check is the second of two independent gates. api_usage_tracker.tracked_generate
+# is a third: it refuses to call generate_content when the flag is unset.
+#
+# TO RE-ENABLE GEMINI (e.g. a shared / multi-user deployment that wants the
+# paid tier's quality): set ENABLE_GEMINI=1 and GEMINI_API_KEY=... in the
+# process environment or the data-dir .env, set DAB_LLM_CLEAN=1 if you also
+# want LLM-based cleaning in the Reading List / MCP path, raise
+# "monthly_budget_usd" in api_usage.json, and restart the GUI / MCP server.
+# The value is read from the environment first and the script-dir .env second
+# (the old os.environ-only read made an .env setting a silent no-op).
+_GEMINI_ENABLED = (os.environ.get("ENABLE_GEMINI") or _load_key("ENABLE_GEMINI") or "0").strip().lower() in ("1", "true", "yes")
 
 # A/B switch for the briefing summarizer (see module docstring). Only the
 # summarizer call sites honour it; cleaning / extraction keep the normal chain.

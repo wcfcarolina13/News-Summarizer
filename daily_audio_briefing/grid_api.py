@@ -788,17 +788,18 @@ def analyze_grid_profile_with_llm(
         Suggested updates or None if analysis not possible
     """
     try:
-        import google.generativeai as genai
         import os
 
-        # Get API key from parameter or environment
+        # Gemini (PAID) only under ENABLE_GEMINI=1; otherwise model=None and
+        # generate_with_fallback runs the free chain. See llm_fallback.py.
+        from api_usage_tracker import gemini_enabled
         if not api_key:
             api_key = os.environ.get("GEMINI_API_KEY")
-        if not api_key:
-            return None
-
-        genai.configure(api_key=api_key)
-        model = genai.GenerativeModel(model_name)
+        model = None
+        if api_key and gemini_enabled():
+            import google.generativeai as genai
+            genai.configure(api_key=api_key)
+            model = genai.GenerativeModel(model_name)
 
         # Extract profile info
         profile = profile_details.get("profile", {})

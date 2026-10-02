@@ -447,8 +447,16 @@ class SourceFetcher:
         return len(video_ids)
 
     def _get_model(self):
-        """Lazy-load the Gemini model."""
+        """Lazy-load the Gemini model — only when the operator opted in.
+
+        Returns None (the free llm_fallback chain then does all summarising)
+        unless ENABLE_GEMINI=1 AND an api_key was given. Gemini is a PAID
+        surface; see llm_fallback.py for how to re-enable it deliberately.
+        """
         if self._model is None:
+            from api_usage_tracker import gemini_enabled
+            if not self.api_key or not gemini_enabled():
+                return None
             import google.generativeai as genai
             genai.configure(api_key=self.api_key)
             self._model = genai.GenerativeModel(self.model_name)

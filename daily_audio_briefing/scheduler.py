@@ -919,11 +919,14 @@ class Scheduler:
         from file_manager import FileManager
 
         fm = FileManager()
-        api_key = fm.load_api_key() or os.environ.get("GEMINI_API_KEY", "")
+        # Summarising runs on llm_fallback's FREE chain (Groq/Cloudflare/.../local
+        # Ollama). A Gemini key is optional and is only handed to SourceFetcher
+        # under ENABLE_GEMINI=1; without the flag the key is not even loaded, so
+        # the paid API is unreachable from this pipeline.
+        from api_usage_tracker import gemini_enabled
+        api_key = (fm.load_api_key() or os.environ.get("GEMINI_API_KEY", "")) if gemini_enabled() else ""
         if not api_key:
-            task.last_result = "Error: No Gemini API key configured"
-            self._log(task.id, f"[Pipeline] {task.last_result}")
-            return
+            self._log(task.id, "[Pipeline] Gemini off (ENABLE_GEMINI unset) — summarising on the free chain only")
 
         # --- Pre-flight budget check ---
         from api_usage_tracker import get_tracker

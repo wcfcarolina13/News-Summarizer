@@ -2,7 +2,6 @@ import os
 import sys
 import datetime
 import dateparser
-import google.generativeai as genai
 import scrapetube
 import yt_dlp
 import glob
@@ -12,6 +11,14 @@ from dotenv import load_dotenv
 # Load environment variables
 load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+
+# NOTE (2026-10-01): Gemini is OPTIONAL and OFF by default in this script.
+# Summarising goes through llm_fallback.generate_with_fallback, whose free
+# chain (Groq, Cloudflare, Mistral, Ollama Cloud, OpenRouter, local Ollama)
+# needs no Gemini key. setup_gemini() returns None unless ENABLE_GEMINI=1 is
+# set, and the google.generativeai SDK is imported lazily inside it so the
+# script runs without the package installed. To re-enable the paid Gemini
+# rung: ENABLE_GEMINI=1 and GEMINI_API_KEY=... in .env (see llm_fallback.py).
 
 
 def get_resource_path(filename):
@@ -50,19 +57,28 @@ def get_week_folder(target_date):
     return folder_name
 
 def setup_gemini(model_name="gemini-2.5-flash"):
-    env_key = os.environ.get("GEMINI_API_KEY")
-    if env_key:
-        log(f"Using GEMINI_API_KEY from environment variable.")
-        log(f"Using model: {model_name}")
-        genai.configure(api_key=env_key)
-        return genai.GenerativeModel(model_name)
+    """Return a Gemini model ONLY under ENABLE_GEMINI=1 with a key; else None.
 
-    if not GEMINI_API_KEY:
-         log("Error: GEMINI_API_KEY not found in .env file or environment.")
-         sys.exit(1)
-             
-    genai.configure(api_key=GEMINI_API_KEY)
-    log(f"Using model: {model_name}")
+    None is a valid model for every downstream call (generate_with_fallback
+    skips the Gemini rung and uses the free chain). The old behaviour —
+    sys.exit(1) without a key — is gone: a missing Gemini key no longer stops
+    the weekly briefing.
+    """
+    from api_usage_tracker import gemini_enabled
+    key = os.environ.get("GEMINI_API_KEY") or GEMINI_API_KEY
+    if not gemini_enabled():
+        log("Gemini off (ENABLE_GEMINI unset) — summarising on the free LLM chain only.")
+        return None
+    if not key:
+        log("ENABLE_GEMINI=1 but no GEMINI_API_KEY in .env or environment — free chain only.")
+        return None
+    try:
+        import google.generativeai as genai
+    except ImportError:
+        log("google-generativeai is not installed — free chain only.")
+        return None
+    genai.configure(api_key=key)
+    log(f"Using PAID Gemini model: {model_name}")
     return genai.GenerativeModel(model_name)
 
 def clean_vtt(text):

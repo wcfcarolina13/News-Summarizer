@@ -101,6 +101,41 @@ class BudgetExceeded(Exception):
         )
 
 
+class GeminiDisabled(BudgetExceeded):
+    """Raised by tracked_generate when ENABLE_GEMINI is not set.
+
+    Subclasses BudgetExceeded so every existing ``except BudgetExceeded`` site
+    (llm_fallback, the GUI) treats it as "skip the paid rung, use the free
+    chain" without any change. This is the innermost of three gates: every
+    generate_content() in the codebase goes through tracked_generate, so even
+    a caller that builds its own Gemini model cannot spend without the flag.
+    """
+
+    def __init__(self):
+        self.current_cost = 0.0
+        self.budget_cap = 0.0
+        Exception.__init__(self, "Gemini disabled: set ENABLE_GEMINI=1 to allow paid Gemini calls")
+
+
+def gemini_enabled() -> bool:
+    """ENABLE_GEMINI from the environment, else the script-dir / data-dir .env."""
+    val = os.environ.get("ENABLE_GEMINI")
+    if val is None:
+        for env_path in (os.path.join(os.path.dirname(_get_usage_path()), ".env"),
+                         os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")):
+            try:
+                with open(env_path, "r") as f:
+                    for line in f:
+                        if line.strip().startswith("ENABLE_GEMINI="):
+                            val = line.strip().split("=", 1)[1].strip().strip("'\"")
+                            break
+            except OSError:
+                continue
+            if val is not None:
+                break
+    return (val or "0").strip().lower() in ("1", "true", "yes")
+
+
 # ---------------------------------------------------------------------------
 # Path helper (mirrors get_data_directory() used across the project)
 # ---------------------------------------------------------------------------
@@ -478,6 +513,11 @@ class APIUsageTracker:
         """
         # Auto-detect task context from thread-local
         task_id, task_name = get_current_task()
+
+        # Hard gate: no paid call without an explicit ENABLE_GEMINI=1. Checked
+        # before any limit/budget logic so no api_usage.json setting can open it.
+        if not gemini_enabled():
+            raise GeminiDisabled()
 
         # Pre-flight limit check
         with self._lock:

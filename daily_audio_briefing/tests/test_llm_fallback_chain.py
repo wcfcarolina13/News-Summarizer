@@ -139,3 +139,44 @@ def test_summarizer_override_unknown_provider_is_ignored(isolated, monkeypatch):
     assert llm_fallback._summarizer_override() is None
     monkeypatch.setenv("DAB_SUMMARIZER", "garbage")
     assert llm_fallback._summarizer_override() is None
+
+
+# ---------------------------------------------------------------------------
+# Gemini is a paid surface: three independent gates (2026-10-01)
+# ---------------------------------------------------------------------------
+def test_tracker_refuses_generate_content_when_gemini_disabled(monkeypatch):
+    import api_usage_tracker
+
+    monkeypatch.setattr(api_usage_tracker, "gemini_enabled", lambda: False)
+
+    class _Model:
+        def generate_content(self, prompt):
+            raise AssertionError("paid generate_content must never run with ENABLE_GEMINI unset")
+
+    tracker = api_usage_tracker.APIUsageTracker.__new__(api_usage_tracker.APIUsageTracker)
+    with pytest.raises(api_usage_tracker.BudgetExceeded):  # GeminiDisabled subclasses it
+        api_usage_tracker.APIUsageTracker.tracked_generate(tracker, _Model(), "p", caller="t")
+
+
+def test_gemini_enabled_reads_env_then_dotenv(monkeypatch, tmp_path):
+    import api_usage_tracker
+
+    monkeypatch.delenv("ENABLE_GEMINI", raising=False)
+    monkeypatch.setattr(api_usage_tracker, "_get_usage_path", lambda: str(tmp_path / "api_usage.json"))
+    monkeypatch.setattr(api_usage_tracker.os.path, "abspath", lambda p: str(tmp_path / "x.py"))
+    assert api_usage_tracker.gemini_enabled() is False
+    (tmp_path / ".env").write_text("GEMINI_API_KEY=abc\nENABLE_GEMINI=1\n")
+    assert api_usage_tracker.gemini_enabled() is True
+    monkeypatch.setenv("ENABLE_GEMINI", "0")
+    assert api_usage_tracker.gemini_enabled() is False  # environment wins
+
+
+def test_chain_with_gemini_disabled_never_calls_tracker(isolated, monkeypatch):
+    import api_usage_tracker
+
+    def boom(*a, **kw):
+        raise AssertionError("tracked_generate must not be reached")
+
+    monkeypatch.setattr(api_usage_tracker.APIUsageTracker, "tracked_generate", boom)
+    monkeypatch.setattr(llm_fallback, "_http_provider_generate", lambda p, prompt, **kw: "free")
+    assert llm_fallback.generate_with_fallback("p", gemini_model=object(), caller="x") == "free"

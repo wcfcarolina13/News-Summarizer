@@ -152,7 +152,12 @@ class _Worker:
         progress = lambda msg: self.store.update(job_id, progress=msg)  # noqa: E731
         out_dir = os.path.join(self.data_dir, audio_jobs.READING_LIST_SUBDIR)
         try:
-            api_key = audio_jobs.load_gemini_api_key(self.data_dir)
+            # Cleaning is rule-based by default (no LLM, no key, $0). The Gemini
+            # key is only read when the operator opted in to LLM cleaning with
+            # DAB_LLM_CLEAN=1 — and even then audio_jobs hands it to the chain
+            # only under ENABLE_GEMINI=1. Not loading it here means a stray key
+            # in .env cannot reach the paid API through this server.
+            api_key = audio_jobs.load_gemini_api_key(self.data_dir) if audio_jobs.llm_clean_enabled() else ""
             instructions = audio_jobs.load_article_instructions(self.data_dir)
             if params["kind"] == "text_to_audio":
                 out = audio_jobs.text_to_audio(

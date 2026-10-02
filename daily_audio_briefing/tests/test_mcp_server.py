@@ -134,6 +134,7 @@ def test_worker_never_writes_to_stdout(tmp_path, stubbed, monkeypatch, capsys):
 
     monkeypatch.setattr(audio_jobs.requests, "get", lambda url, **kw: _Resp(GOOD_HTML))
     monkeypatch.setattr(audio_jobs, "is_public_http_url", lambda u: True)
+    monkeypatch.setenv("DAB_LLM_CLEAN", "1")  # opt in so the chain (and its _log) actually runs
     monkeypatch.setattr(audio_jobs, "load_gemini_api_key", lambda data_dir=None: "k")
     monkeypatch.setattr(audio_jobs, "_configure_gemini", lambda *a, **kw: None)
 
@@ -282,3 +283,29 @@ def test_worker_reloads_before_each_job(tmp_path, stubbed):
     out = _payload(_call(server, "text_to_audio", {"text": "Hello there."}))
     _wait_done(server, out["job_id"])
     assert calls == [1]
+
+
+def test_urls_to_audio_default_never_touches_gemini_or_llm(tmp_path, stubbed, monkeypatch):
+    """The active MCP path (the one that produced the Gemini charge) must run
+    with no key loaded and no LLM call by default: rule-based cleaning only."""
+    from tests.test_audio_jobs import GOOD_HTML, _Resp
+
+    monkeypatch.delenv("DAB_LLM_CLEAN", raising=False)
+    monkeypatch.setattr(audio_jobs.requests, "get", lambda url, **kw: _Resp(GOOD_HTML))
+    monkeypatch.setattr(audio_jobs, "is_public_http_url", lambda u: True)
+
+    def key_loaded(*a, **kw):
+        raise AssertionError("Gemini key must not be loaded by default")
+
+    def llm_called(*a, **kw):
+        raise AssertionError("LLM chain must not be called by default")
+
+    monkeypatch.setattr(audio_jobs, "load_gemini_api_key", key_loaded)
+    monkeypatch.setattr(audio_jobs, "generate_with_fallback", llm_called)
+    monkeypatch.setattr(audio_jobs, "_configure_gemini", llm_called)
+
+    server = mcp_server.build_server(str(tmp_path))
+    out = _payload(_call(server, "urls_to_audio", {"urls": ["https://x.y/1"]}))
+    job = _wait_done(server, out["job_id"])
+    assert job["state"] == "done", job
+    assert os.path.exists(job["output_path"])

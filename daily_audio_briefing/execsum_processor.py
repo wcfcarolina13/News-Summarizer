@@ -26,12 +26,12 @@ from pathlib import Path
 import requests
 from bs4 import BeautifulSoup
 
-# Try to import google.generativeai for summarization
-try:
-    import google.generativeai as genai
-    HAS_GENAI = True
-except ImportError:
-    HAS_GENAI = False
+# Gemini is NOT used here. summarize_items_with_ai() and create_basic_summary()
+# are both rule-based (the AI pass dropped items, so it was removed long ago);
+# the api_key argument is accepted only for signature compatibility. The old
+# top-level `import google.generativeai` was dead code (HAS_GENAI was never
+# read) and is gone, so this module runs without the paid SDK installed.
+HAS_GENAI = False
 
 
 def get_data_directory():
@@ -687,7 +687,10 @@ def clean_item_for_audio(text: str) -> str:
 
 
 def summarize_items_with_ai(items: List[Dict], api_key: str) -> str:
-    """Process items for audio output. Uses simple text cleanup instead of AI to avoid dropping items."""
+    """Process items for audio output. Uses simple text cleanup instead of AI to avoid dropping items.
+
+    Despite the name, no LLM is called and ``api_key`` is ignored — kept so
+    source_processor's call site and the CLI keep working unchanged."""
     # Don't use AI for the main processing - it drops items
     # Instead, do simple programmatic cleanup
 

@@ -163,19 +163,84 @@ def test_build_clean_prompt_with_and_without_instructions():
     assert "5. ADDITIONAL USER PREFERENCES:\ndrop sponsor reads" in p2
 
 
-def test_clean_text_no_key_returns_input(monkeypatch):
+# ---------------------------------------------------------------------------
+# clean_text: rule-based by default (no LLM, no key, no spend)
+# ---------------------------------------------------------------------------
+def test_clean_text_default_is_rule_based_and_never_calls_llm(monkeypatch):
+    monkeypatch.delenv("DAB_LLM_CLEAN", raising=False)
+
+    def boom(*a, **kw):
+        raise AssertionError("LLM chain must not be called by default")
+
+    monkeypatch.setattr(audio_jobs, "generate_with_fallback", boom)
+    monkeypatch.setattr(audio_jobs, "_configure_gemini", boom)
     seen = []
-    out = audio_jobs.clean_text("raw text", api_key="", progress=seen.append)
-    assert out == "raw text"
-    assert any("skipping" in m.lower() for m in seen)
+    out = audio_jobs.clean_text("Hello **world** https://x.y/z", api_key="SOME-KEY", progress=seen.append)
+    assert out == "Hello world"
+    assert any("rule-based" in m for m in seen)
 
 
-def test_clean_text_uses_fallback_chain(monkeypatch):
+def test_clean_text_default_with_no_key_still_cleans(monkeypatch):
+    monkeypatch.delenv("DAB_LLM_CLEAN", raising=False)
+    assert audio_jobs.clean_text("raw text", api_key="") == "raw text"
+    assert audio_jobs.clean_text("raw   text\n\n\n\nmore words here", api_key="") == "raw text\n\nmore words here"
+    assert audio_jobs.clean_text_rules("More") == ""  # a lone nav word is chrome, not prose
+
+
+def test_clean_text_rules_strips_web_noise():
+    src = (
+        "Skip to content\nHome | News | Tech\n# Big Headline\n\nBy Jane Doe\n4 min read\n"
+        "The Fed held rates steady, approx. as expected, citing &ldquo;sticky&rdquo; inflation (e.g. rent). "
+        "**Markets** rallied \u2014 the S&P rose 1.2% [1] over 2020\u20132024. Read more at https://ex.com/a?utm=1 "
+        "or email tips@ex.com or @handle #tag\n[Photo: Getty Images]\n(Photo by Reuters)\n"
+        "* bullet one\n* bullet one\n<p>stray <b>html</b></p>\n"
+        "Subscribe to our newsletter\nClick here to sign up\nRelated articles\n"
+        "\u00a9 2026 Example Media. All rights reserved.\nCookies help us deliver our services.\n"
+    )
+    out = audio_jobs.clean_text_rules(src)
+    for gone in ("Skip to content", "Home", "By Jane Doe", "min read", "https://", "tips@", "@handle", "#tag",
+                 "Getty", "Reuters", "Subscribe", "Click here", "Related articles", "All rights reserved",
+                 "Cookies", "<p>", "<b>", "**", "[1]", "&ldquo;", "#"):
+        assert gone not in out, (gone, out)
+    assert "Big Headline" in out
+    assert "approximately as expected" in out
+    assert "for example, rent" in out
+    assert '"sticky"' in out
+    assert "the S and P rose 1.2%" in out
+    assert "2020 to 2024" in out
+    assert "Markets rallied, the S" in out          # em dash -> spoken pause
+    assert out.count("bullet one") == 1              # adjacent duplicate dropped
+    assert "stray html" in out
+
+
+def test_clean_text_rules_keeps_sentences_that_mention_ctas():
+    line = "Dr. Smith said investors should subscribe to the view that growth will continue through next year."
+    out = audio_jobs.clean_text_rules(line)
+    assert out.startswith("Doctor Smith said investors should subscribe")
+
+
+def test_clean_text_rules_repairs_mojibake():
+    bad = "\u2014".encode("utf-8").decode("cp1252") + " ok " + "\u00e9".encode("utf-8").decode("latin-1")
+    assert audio_jobs.clean_text_rules("A " + bad + " B") == "A, ok \u00e9 B"
+
+
+def test_clean_text_rules_empty_and_never_raises():
+    assert audio_jobs.clean_text_rules("") == ""
+    assert audio_jobs.clean_text_rules("   \n\n ") == ""
+    assert audio_jobs.clean_text_rules("[[[((( *** ___ ~~~") == ""
+
+
+# ---------------------------------------------------------------------------
+# clean_text: the LLM path, OPT-IN via DAB_LLM_CLEAN=1
+# ---------------------------------------------------------------------------
+def test_clean_text_llm_opt_in_uses_fallback_chain(monkeypatch):
+    monkeypatch.setenv("DAB_LLM_CLEAN", "1")
     calls = {}
 
     def fake_generate(prompt, gemini_model=None, caller="", timeout=120, max_tokens=4096):
         calls["prompt"] = prompt
         calls["caller"] = caller
+        calls["model"] = gemini_model
         return "  cleaned  "
 
     monkeypatch.setattr(audio_jobs, "_configure_gemini", lambda key, model_name: "MODEL")
@@ -184,7 +249,8 @@ def test_clean_text_uses_fallback_chain(monkeypatch):
     assert "raw" in calls["prompt"] and calls["caller"] == "audio_jobs.clean_text"
 
 
-def test_clean_text_failure_returns_input(monkeypatch):
+def test_clean_text_llm_opt_in_failure_returns_input(monkeypatch):
+    monkeypatch.setenv("DAB_LLM_CLEAN", "1")
     monkeypatch.setattr(audio_jobs, "_configure_gemini", lambda key, model_name: "MODEL")
 
     def boom(prompt, gemini_model=None, caller="", timeout=120, max_tokens=4096):
@@ -194,6 +260,30 @@ def test_clean_text_failure_returns_input(monkeypatch):
     seen = []
     assert audio_jobs.clean_text("raw", api_key="k", progress=seen.append) == "raw"
     assert any("provider down" in m for m in seen)
+
+
+def test_configure_gemini_is_none_unless_enable_gemini(monkeypatch):
+    """Even with a key, no Gemini model object exists unless ENABLE_GEMINI=1."""
+    monkeypatch.delenv("ENABLE_GEMINI", raising=False)
+    import api_usage_tracker
+    monkeypatch.setattr(api_usage_tracker, "gemini_enabled", lambda: False)
+    assert audio_jobs._configure_gemini("real-looking-key", "gemini-2.5-flash") is None
+    assert audio_jobs.gemini_model_or_none("real-looking-key") is None
+    assert audio_jobs._configure_gemini("", "gemini-2.5-flash") is None
+
+
+def test_clean_text_llm_opt_in_passes_no_gemini_model_when_gemini_off(monkeypatch):
+    monkeypatch.setenv("DAB_LLM_CLEAN", "1")
+    monkeypatch.delenv("ENABLE_GEMINI", raising=False)
+    import api_usage_tracker
+    monkeypatch.setattr(api_usage_tracker, "gemini_enabled", lambda: False)
+    seen = {}
+    monkeypatch.setattr(audio_jobs, "generate_with_fallback",
+                        lambda prompt, **kw: seen.update(kw) or "ok")
+    msgs = []
+    assert audio_jobs.clean_text("raw", api_key="k", progress=msgs.append) == "ok"
+    assert seen["gemini_model"] is None
+    assert any("ENABLE_GEMINI not set" in m for m in msgs)
 
 
 def test_combine_articles_separators():
@@ -563,6 +653,7 @@ def _para(i, n=60):
 
 
 def test_clean_text_short_input_is_one_call(monkeypatch):
+    monkeypatch.setenv("DAB_LLM_CLEAN", "1")
     calls = []
     monkeypatch.setattr(audio_jobs, "_configure_gemini", lambda key, model_name: "MODEL")
     monkeypatch.setattr(audio_jobs, "generate_with_fallback",
@@ -572,6 +663,7 @@ def test_clean_text_short_input_is_one_call(monkeypatch):
 
 
 def test_clean_text_long_input_is_chunked_on_paragraphs_and_rejoined(monkeypatch):
+    monkeypatch.setenv("DAB_LLM_CLEAN", "1")
     text = "\n\n".join(_para(i) for i in range(30))  # ~63k chars → 3 chunks at 24k
     assert len(text) > 2 * audio_jobs.CLEAN_CHUNK_CHARS
     bodies, msgs = [], []
@@ -595,6 +687,7 @@ def test_clean_text_long_input_is_chunked_on_paragraphs_and_rejoined(monkeypatch
 
 
 def test_clean_text_failed_chunk_is_kept_raw_not_dropped(monkeypatch):
+    monkeypatch.setenv("DAB_LLM_CLEAN", "1")
     text = "\n\n".join(_para(i) for i in range(20))
     monkeypatch.setattr(audio_jobs, "_configure_gemini", lambda key, model_name: "MODEL")
     n = {"i": 0}
@@ -612,6 +705,7 @@ def test_clean_text_failed_chunk_is_kept_raw_not_dropped(monkeypatch):
 
 
 def test_clean_text_all_chunks_fail_returns_input(monkeypatch):
+    monkeypatch.setenv("DAB_LLM_CLEAN", "1")
     text = "\n\n".join(_para(i) for i in range(20))
     monkeypatch.setattr(audio_jobs, "_configure_gemini", lambda key, model_name: "MODEL")
     monkeypatch.setattr(audio_jobs, "generate_with_fallback", lambda prompt, **kw: None)

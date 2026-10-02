@@ -663,9 +663,13 @@ class AudioBriefingApp(ctk.CTk):
         frame_row0.grid(row=0, column=0, columnspan=2, padx=10, pady=(10, 5), sticky="ew")
         frame_row0.grid_columnconfigure(1, weight=1)
         
-        ctk.CTkLabel(frame_row0, text="API Key:").grid(row=0, column=0, padx=(0, 10), sticky="w")
-        
-        self.gemini_key_entry = ctk.CTkEntry(frame_row0, show="*")
+        ctk.CTkLabel(frame_row0, text="Gemini Key (optional):").grid(row=0, column=0, padx=(0, 10), sticky="w")
+
+        # OPTIONAL. Nothing in the app needs this key: cleaning is rule-based and
+        # summarising runs on the free LLM chain. It is only used when
+        # ENABLE_GEMINI=1 is set in .env (paid tier, off by default).
+        self.gemini_key_entry = ctk.CTkEntry(frame_row0, show="*",
+                                             placeholder_text="not required — paid Gemini is off (ENABLE_GEMINI=0)")
         self.gemini_key_entry.grid(row=0, column=1, sticky="ew", padx=(0, 5))
 
         # Save API key button
@@ -702,7 +706,8 @@ class AudioBriefingApp(ctk.CTk):
         self.model_combo.grid(row=0, column=6, sticky="w")
 
         # Row 1: Help text
-        help_text = "💡 gemini-2.0-flash: 4000/min | gemini-1.5-flash: 1500/day | gemini-1.5-pro: 50/day"
+        help_text = ("💡 Gemini key + model are OPTIONAL and unused unless ENABLE_GEMINI=1 is set in .env. "
+                     "Default: free LLM chain for summaries, rule-based cleaning for audio — $0.")
         ctk.CTkLabel(self.frame_yt_api, text=help_text, font=ctk.CTkFont(size=10), text_color="gray").grid(
             row=1, column=0, columnspan=2, padx=10, pady=(0, 10), sticky="w"
         )
@@ -3121,7 +3126,7 @@ class AudioBriefingApp(ctk.CTk):
         gs_card.grid(row=2, column=0, padx=20, pady=(0, 12), sticky="ew")
 
         steps = [
-            "1. Set your Gemini API key in Settings or on the Summarize page",
+            "1. Add a free LLM key (Groq, OpenRouter, ...) to .env — a Gemini key is optional",
             "2. Configure your YouTube/RSS sources via the Summarize page",
             "3. Click 'Get Summaries' to fetch and summarize content",
             "4. Switch to Audio to generate a spoken briefing",
@@ -3302,8 +3307,8 @@ class AudioBriefingApp(ctk.CTk):
         privacy_frame.pack(fill="x", pady=(0, 16))
         ctk.CTkLabel(
             privacy_frame,
-            text="🔒 Privacy: All processing happens on your device. Only the Gemini API\n"
-                 "key is used for external API calls. No data is shared without your knowledge.",
+            text="🔒 Privacy: Audio is rendered on your device. Summaries use the free LLM\n"
+                 "providers configured in .env; the paid Gemini API is off unless ENABLE_GEMINI=1.",
             font=ctk.CTkFont(size=11),
             text_color="#7cb3e0",
             justify="left"
@@ -4456,13 +4461,13 @@ class AudioBriefingApp(ctk.CTk):
         return "\n\n" + "\n\n---\n\n".join(output_parts) if output_parts else ""
 
     def _clean_article_content(self, raw_content: str, url: str, api_key: str) -> str:
-        """Clean and summarize article content using Gemini with custom instructions."""
-        try:
-            import google.generativeai as genai
-            genai.configure(api_key=api_key)
+        """Clean and summarize article content via the LLM fallback chain.
 
-            model_name = self.model_var.get().split(" (")[0]
-            model = genai.GenerativeModel(model_name)
+        Gemini (PAID) is only handed to the chain under ENABLE_GEMINI=1; by
+        default model is None and the free providers / local Ollama do the work.
+        """
+        try:
+            model = audio_jobs.gemini_model_or_none(api_key, self._selected_gemini_model())
 
             # Get custom instructions from active profile
             custom_instructions = self._get_active_youtube_instructions()  # Reuse same instructions
@@ -4521,13 +4526,13 @@ RAW CONTENT:
             return raw_content[:5000]  # Return truncated raw content as fallback
 
     def _summarize_youtube_transcript(self, video_result: dict, api_key: str) -> str:
-        """Summarize a YouTube transcript using Gemini with optional custom instructions."""
-        try:
-            import google.generativeai as genai
-            genai.configure(api_key=api_key)
+        """Summarize a YouTube transcript via the LLM fallback chain.
 
-            model_name = self.model_var.get().split(" (")[0]
-            model = genai.GenerativeModel(model_name)
+        Gemini (PAID) is only handed to the chain under ENABLE_GEMINI=1; by
+        default model is None and the free providers / local Ollama do the work.
+        """
+        try:
+            model = audio_jobs.gemini_model_or_none(api_key, self._selected_gemini_model())
 
             # Get custom YouTube instructions from active profile
             custom_instructions = self._get_active_youtube_instructions()
@@ -6676,12 +6681,9 @@ Transcript:
             self._start_audio_generation_fast(cleaned_text)
             return
 
-        # Need to clean - do it inline
-        if api_key:
-            self._clean_and_generate_inline(text, api_key, "fast")
-        else:
-            # No API key - use raw text directly
-            self._start_audio_generation_fast(text)
+        # Need to clean - do it inline. Cleaning is rule-based and needs no key
+        # (the key only matters under DAB_LLM_CLEAN=1 / ENABLE_GEMINI=1).
+        self._clean_and_generate_inline(text, api_key, "fast")
 
     def start_quality_generation(self):
         """Generate quality audio with inline cleaning."""
@@ -6701,12 +6703,9 @@ Transcript:
             self._start_audio_generation_quality(cleaned_text)
             return
 
-        # Need to clean - do it inline
-        if api_key:
-            self._clean_and_generate_inline(text, api_key, "quality")
-        else:
-            # No API key - use raw text directly
-            self._start_audio_generation_quality(text)
+        # Need to clean - do it inline. Cleaning is rule-based and needs no key
+        # (the key only matters under DAB_LLM_CLEAN=1 / ENABLE_GEMINI=1).
+        self._clean_and_generate_inline(text, api_key, "quality")
 
     def _clean_and_generate_inline(self, raw_text: str, api_key: str, gen_type: str):
         """Clean text inline (no popup) and then generate audio."""
@@ -7421,19 +7420,9 @@ Transcript:
             btn_reclean.configure(state="disabled")
 
             def reclean_async():
+                # Cleaning is rule-based by default — no key needed. The key is
+                # passed through for the DAB_LLM_CLEAN=1 / ENABLE_GEMINI=1 opt-ins.
                 api_key = self.gemini_key_entry.get().strip()
-                if not api_key:
-                    def show_raw_no_key():
-                        text_editor.configure(state="normal")
-                        text_editor.delete("0.0", "end")
-                        text_editor.insert("0.0", raw_text)
-                        status_label.configure(text="No API key - using raw text", text_color="orange")
-                        btn_toggle_raw.configure(text="Use Cleaned", fg_color="green")
-                        showing_raw[0] = True
-                        btn_convert.configure(state="normal")
-                        btn_reclean.configure(state="normal")
-                    dialog.after(0, show_raw_no_key)
-                    return
 
                 cleaned = self.clean_text_for_listening(current_raw, api_key)
 
@@ -7483,19 +7472,9 @@ Transcript:
         # If no cache, start processing in background
         if not has_cache:
             def process_async():
+                # Cleaning is rule-based by default — no key needed. The key is
+                # passed through for the DAB_LLM_CLEAN=1 / ENABLE_GEMINI=1 opt-ins.
                 api_key = self.gemini_key_entry.get().strip()
-                if not api_key:
-                    def show_raw_no_key():
-                        text_editor.configure(state="normal")
-                        text_editor.delete("0.0", "end")
-                        text_editor.insert("0.0", raw_text)
-                        status_label.configure(text="No API key - using raw text", text_color="orange")
-                        btn_toggle_raw.configure(text="Use Cleaned", fg_color="green")
-                        showing_raw[0] = True
-                        btn_convert.configure(state="normal")
-                        btn_reclean.configure(state="normal")
-                    dialog.after(0, show_raw_no_key)
-                    return
 
                 # Check if we need to fetch URLs
                 needs_url_fetch = fetch_urls and detection['total_urls'] > 0
@@ -7682,10 +7661,9 @@ Transcript:
         This is the new unified method that replaces get_youtube_news_from_channels.
         It uses source_fetcher.py to handle multiple source types.
         """
+        # The Gemini key is optional: SourceFetcher summarises on the free LLM
+        # chain and only builds a Gemini model under ENABLE_GEMINI=1.
         api_key = self.gemini_key_entry.get().strip()
-        if not api_key:
-            self.label_status.configure(text="Error: Gemini API Key is required.", text_color="red")
-            return
 
         mode = self.mode_var.get()
         value = self.entry_value.get().strip()
@@ -11181,14 +11159,9 @@ Switch modes using the segmented button at the top of the Scheduler page.
 
         detection = self._current_url_detection
         raw_text = self.textbox.get("0.0", "end-1c").strip()
+        # Optional: fetching needs no key; article clean-up runs on the free
+        # LLM chain (Gemini only under ENABLE_GEMINI=1).
         api_key = self.gemini_key_entry.get().strip()
-
-        if not api_key:
-            self.inline_status_label.configure(
-                text="API key required to fetch URL content",
-                text_color="red"
-            )
-            return
 
         # Set banner to processing state and show progress
         self._set_url_banner_inactive(f"Fetching {detection['total_urls']} URL(s)...")

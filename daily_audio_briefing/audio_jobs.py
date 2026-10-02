@@ -1,11 +1,18 @@
 """
 audio_jobs — the Tk-free core of the Reading List → Audio and Direct Audio flows.
 
-Pure functions: fetch article text from URLs, clean it for listening (Gemini
-via llm_fallback, optional), combine, and synthesize with Kokoro or gTTS.
-Used by gui_app.py (dialogs) and mcp_server.py (agents). No Tk, no MCP here.
+Pure functions: fetch article text from URLs, clean it for listening (rule-based
+by default — no LLM, no API key, no spend), combine, and synthesize with Kokoro
+or gTTS. Used by gui_app.py (dialogs) and mcp_server.py (agents). No Tk, no MCP
+here.
+
+Cleaning tiers (see clean_text):
+  default            clean_text_rules() — regex/rule-based, zero cost, offline.
+  DAB_LLM_CLEAN=1    the free llm_fallback chain (Groq/Cloudflare/.../local Ollama).
+  + ENABLE_GEMINI=1  additionally lets the chain try the PAID Gemini API first.
 """
 import datetime
+import html
 import importlib
 import ipaddress
 import io
@@ -16,6 +23,7 @@ import socket
 import subprocess
 import sys
 import time
+import unicodedata
 from contextlib import redirect_stdout, redirect_stderr
 
 import requests
@@ -341,6 +349,43 @@ CLEAN_CHUNK_CHARS = int(os.environ.get("CLEAN_CHUNK_CHARS", 6000 * 4))
 CLEAN_MAX_TOKENS_FLOOR = 4096
 CLEAN_MAX_TOKENS_CAP = 8192
 
+# ---------------------------------------------------------------------------
+# Opt-in switches. Both default OFF so a fresh install (or a long-lived MCP
+# server) never makes an LLM call — let alone a paid one — for cleaning.
+#
+#   DAB_LLM_CLEAN=1   clean via llm_fallback's free chain (Groq, Cloudflare,
+#                     Mistral, Ollama Cloud, OpenRouter, local Ollama). Needs at
+#                     least one provider key in .env; still $0.
+#   ENABLE_GEMINI=1   on top of DAB_LLM_CLEAN=1, lets the chain try the PAID
+#                     Gemini API first (needs GEMINI_API_KEY). This is the only
+#                     way any code in this module can spend money.
+#
+# To re-enable Gemini for a shared / multi-user deployment: put both lines in
+# the data-dir .env (and GEMINI_API_KEY=...), restart the GUI / MCP server, and
+# confirm the api_usage_tracker budget (api_usage.json "limits") is non-zero.
+# Nothing else needs to change — the Gemini code paths are intact below.
+# ---------------------------------------------------------------------------
+LLM_CLEAN_ENV = "DAB_LLM_CLEAN"
+GEMINI_ENV = "ENABLE_GEMINI"
+
+
+def _env_flag(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
+
+
+def llm_clean_enabled():
+    """True only when the operator opted in to LLM-based cleaning."""
+    return _env_flag(LLM_CLEAN_ENV)
+
+
+def gemini_enabled():
+    """True only when the operator opted in to the PAID Gemini API.
+
+    Single source of truth is api_usage_tracker.gemini_enabled (environment,
+    then .env) — the same check tracked_generate enforces on every call."""
+    from api_usage_tracker import gemini_enabled as _tracker_flag
+    return _tracker_flag()
+
 
 def build_clean_prompt(text, instructions=""):
     """The Direct Audio / Reading List cleaning prompt (moved from gui_app._clean_single_article)."""
@@ -352,13 +397,26 @@ def build_clean_prompt(text, instructions=""):
 
 
 def _configure_gemini(api_key, model_name):
-    """Return a configured google.generativeai model, or None if the SDK is missing."""
+    """Return a configured google.generativeai model, or None.
+
+    None when the SDK is missing, no key was given, or — the normal case —
+    ENABLE_GEMINI is not set. Constructing the model object itself is free, but
+    handing one to llm_fallback is what makes a paid call possible, so the gate
+    sits here too (belt and braces with llm_fallback's own ENABLE_GEMINI check).
+    """
+    if not api_key or not gemini_enabled():
+        return None
     try:
         import google.generativeai as genai
     except ImportError:
         return None
     genai.configure(api_key=api_key)
     return genai.GenerativeModel(model_name)
+
+
+def gemini_model_or_none(api_key, model_name=DEFAULT_CLEAN_MODEL):
+    """Public alias for callers outside this module (GUI, fetchers)."""
+    return _configure_gemini(api_key, model_name)
 
 
 def _clean_max_tokens(chunk):
@@ -368,17 +426,232 @@ def _clean_max_tokens(chunk):
     return max(CLEAN_MAX_TOKENS_FLOOR, min(CLEAN_MAX_TOKENS_CAP, int(est * 1.5)))
 
 
-def clean_text(text, *, api_key, instructions="", model_name=DEFAULT_CLEAN_MODEL, progress=None):
+# ---------------------------------------------------------------------------
+# Rule-based cleaner (the default). The output goes to a TTS engine, not a
+# reader, so the bar is "sounds right when spoken": no URLs, no markdown
+# glyphs, no nav/footer/cookie boilerplate, no mojibake, sane whitespace.
+# ---------------------------------------------------------------------------
+_RE_TAG = re.compile(r"<[^>\n]{1,200}>")
+_RE_URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
+_RE_EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
+_RE_HANDLE = re.compile(r"(?<![\w.])@\w{2,}")
+_RE_HASHTAG = re.compile(r"(?<!\w)#(\w+)")
+_RE_MD_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+", re.M)
+_RE_MD_QUOTE = re.compile(r"^\s{0,3}>\s?", re.M)
+_RE_MD_BULLET = re.compile(r"^\s*(?:[-*+•▪●◦‣]|\d+[.)])\s+", re.M)
+_RE_MD_RULE = re.compile(r"^\s*(?:[-*_]\s*){3,}$", re.M)
+_RE_MD_EMPH = re.compile(r"(\*{1,3}|_{1,3}|~~)(?=\S)(.+?)(?<=\S)\1")
+_RE_MD_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_RE_CITATION = re.compile(r"\[\s*(?:\d{1,3}|[a-z]|citation needed|edit|image|photo|video|chart|audio)\s*\]", re.I)
+# "[VIDEO]", "[+]", "[2024]" go; editorial "[the company]" / "[sic]" stay.
+_RE_SHORT_BRACKET = re.compile(r"\[[^a-z\[\]\n]{0,40}\]")
+_RE_MEDIA_PAREN = re.compile(
+    r"\((?:photo|image|picture|illustration|credit|source|getty|reuters|ap photo|afp|screenshot|chart|graphic)[^)]{0,120}\)",
+    re.I)
+_RE_MULTI_PUNCT = re.compile(r"([!?])\1{1,}")
+_RE_SPACE_BEFORE_PUNCT = re.compile(r"\s+([,.;:!?])")
+_RE_SPACES = re.compile(r"[ \t    ]+")
+_RE_BLANK_LINES = re.compile(r"\n{3,}")
+_RE_RANGE_DASH = re.compile(r"(?<=\d)\s*[–‑]\s*(?=\d)")
+
+# Whole-line boilerplate. A line is dropped when it is SHORT (<= _BOILERPLATE_MAX
+# chars AND <= _BOILERPLATE_MAX_WORDS words) and matches one of these. A real
+# sentence that merely mentions "subscribe" or "read more" runs longer than a
+# nav/CTA line and survives.
+_BOILERPLATE_MAX = 140
+_BOILERPLATE_MAX_WORDS = 12
+_BOILERPLATE_PATTERNS = [
+    # "Home | News | Tech" / "Share · Print · Email": a short list of short items
+    r"^\s*(?:[\w&'’ -]{1,20}\s*[|·•›»/]\s*){1,8}[\w&'’ -]{1,20}\s*$",
+    r"\bthis (?:article|story|post|piece) (?:was |is )?(?:first |originally )?(?:published|appeared)\b",
+    r"\bsubscribe\b", r"\bsign[\s-]?up\b", r"\bsign[\s-]?in\b", r"\blog[\s-]?in\b",
+    r"\bnewsletter\b", r"\bclick here\b", r"\bread more\b", r"\bcontinue reading\b",
+    r"\blearn more\b", r"\bshare (?:this|on|via)\b", r"\bfollow (?:us|me|him|her|them)\b",
+    r"\bcookies?\b", r"\bprivacy policy\b", r"\bterms (?:of|and) (?:service|use|conditions)\b",
+    r"\badvertis(?:ement|ing)\b", r"\bsponsored\b", r"\bpromoted\b",
+    r"\brelated (?:articles?|stories|posts|content|links?)\b", r"\byou (?:might|may) also like\b",
+    r"\brecommended for you\b", r"\bmost (?:read|popular)\b", r"\btrending\b",
+    r"\ball rights reserved\b", r"©|\(c\)\s*\d{4}", r"\bcopyright\b",
+    r"\bskip to (?:main )?content\b", r"\baccept (?:all )?cookies\b", r"\bmanage (?:cookies|preferences)\b",
+    r"\bphoto(?:graph)?s? (?:by|credit|courtesy)\b", r"\bimage (?:credit|source|via)\b",
+    r"\bgetty images\b", r"\bcredit:", r"\bsource:", r"\bvia:",
+    r"\bloading\b", r"\bplease wait\b", r"\bopen in app\b", r"\bdownload (?:the|our) app\b",
+    r"\bleave a (?:reply|comment)\b", r"^\s*comments?\s*(?:\(\d+\))?\s*$", r"\bview (?:all )?comments\b",
+    r"\bmin(?:ute)?s? read\b", r"\bread time\b",
+    r"\babout the author\b", r"\bauthor bio\b", r"\breport(?:ing)? by\b", r"\bediting by\b",
+    r"\bcontributed to this (?:report|article|story)\b",
+    r"^\s*by\s+[A-Z][\w.'’-]+(?:\s+[A-Z][\w.'’-]+){0,4}\s*$",  # byline
+    r"^\s*(?:home|news|menu|search|share|print|email|tweet|pin|more|next|previous|back|close|play|pause|mute)\s*$",
+    r"^\s*(?:facebook|twitter|x|linkedin|instagram|youtube|tiktok|reddit|whatsapp|telegram|threads|bluesky|mastodon)(?:\s*[|/,·•]\s*\w+)*\s*$",
+    r"^\s*(?:updated|published|posted|last modified)\b", r"^\s*(?:tags?|topics?|categories|filed under)\s*:",
+    r"^\s*(?:listen|watch|read)\s*(?:now|next|more|this)?\s*$", r"\bget the app\b",
+    r"\bjoin (?:our|the) (?:community|discord|slack|mailing list)\b",
+    r"\bbecome a (?:member|supporter|subscriber)\b", r"\bsupport (?:our|independent) journalism\b",
+    r"^\s*(?:ad|ads|advert)\s*$", r"^\s*(?:source|credit)s?\s*$",
+]
+_RE_BOILERPLATE = re.compile("|".join(f"(?:{p})" for p in _BOILERPLATE_PATTERNS), re.I)
+
+# Spoken forms for abbreviations that TTS engines read as letters or trip on.
+# Only unambiguous ones: "St." (street/saint) and "No." (number/no) are left alone.
+_ABBREVIATIONS = [
+    (r"\bapprox\.", "approximately"), (r"\be\.g\.,?", "for example,"), (r"\bi\.e\.,?", "that is,"),
+    (r"\bvs\.?(?=\s)", "versus"), (r"\betc\.", "etcetera."), (r"\bDr\.(?=\s+[A-Z])", "Doctor"),
+    (r"\bMr\.(?=\s+[A-Z])", "Mister"), (r"\bMrs\.(?=\s+[A-Z])", "Missus"), (r"\bMs\.(?=\s+[A-Z])", "Miz"),
+    (r"\bJr\.", "Junior"), (r"\bSr\.", "Senior"), (r"\bProf\.(?=\s+[A-Z])", "Professor"),
+    (r"\bGov\.(?=\s+[A-Z])", "Governor"), (r"\bSen\.(?=\s+[A-Z])", "Senator"), (r"\bRep\.(?=\s+[A-Z])", "Representative"),
+    (r"\bGen\.(?=\s+[A-Z])", "General"), (r"\bCapt\.(?=\s+[A-Z])", "Captain"), (r"\bLt\.(?=\s+[A-Z])", "Lieutenant"),
+    (r"\bFig\.(?=\s*\d)", "Figure"), (r"\bNo\.(?=\s*\d)", "Number"), (r"\bw/o\b", "without"), (r"\bw/(?=\w)", "with "),
+    (r"\bYoY\b", "year over year"), (r"\bQoQ\b", "quarter over quarter"), (r"\bMoM\b", "month over month"),
+    (r"\bUSD\b", "U S dollars"), (r"\bEUR\b", "euros"), (r"\bGBP\b", "pounds sterling"), (r"\bMXN\b", "Mexican pesos"),
+    # Initialisms (AI, GDP, CEO, LLM...) are deliberately NOT spelled out: Kokoro's
+    # lexicon already handles the common ones and a wrong expansion is worse than none.
+]
+_ABBREVIATIONS = [(re.compile(p), r) for p, r in _ABBREVIATIONS]
+
+# Punctuation glyphs → plain ASCII the phonemizer handles predictably.
+_GLYPHS = str.maketrans({
+    "‘": "'", "’": "'", "‚": "'", "‛": "'",
+    "“": '"', "”": '"', "„": '"', "‟": '"',
+    "′": "'", "″": '"', "«": '"', "»": '"',
+    "…": "...", "­": "", "​": "", "‌": "", "‍": "", "﻿": "", "⁠": "",
+    "•": "", "▪": "", "●": "", "◦": "", "‣": "", "⁃": "",
+    "→": " to ", "←": " from ", "×": " by ", "−": "-",
+    "©": "", "®": "", "™": "",
+})
+
+
+def _fix_mojibake(text):
+    """Undo UTF-8-read-as-Latin-1 damage ("â€™" for "'", "Ã©" for "é") when it is
+    present. Done per line so one undecodable line cannot block the rest."""
+    if "â€" not in text and "Ã" not in text and "Â" not in text:
+        return text
+    out = []
+    for line in text.split("\n"):
+        if "â€" in line or "Ã" in line or "Â" in line:
+            for enc in ("cp1252", "latin-1"):  # cp1252 first: "€" (0x80) is not Latin-1
+                try:
+                    line = line.encode(enc).decode("utf-8")
+                    break
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def _is_boilerplate_line(line):
+    if not re.search(r"[A-Za-zÀ-ɏ]", line):
+        return True  # digits/punctuation only — a date stamp, a counter, a divider
+    if len(line) > _BOILERPLATE_MAX or len(line.split()) > _BOILERPLATE_MAX_WORDS:
+        return False  # sentence-length: content, even if it mentions "subscribe"
+    return bool(_RE_BOILERPLATE.search(line))
+
+
+def clean_text_rules(text, instructions=""):
+    """Rule-based clean-for-listening. Zero cost, offline, deterministic.
+
+    ``instructions`` (the profile's free-form article_instructions) are accepted
+    for signature parity with the LLM path but cannot be honoured by regexes;
+    they are ignored here.
+
+    Steps, in order: entity/mojibake/unicode repair → strip HTML and markdown →
+    drop URLs, emails, handles, media captions, citation markers → drop short
+    boilerplate lines (subscribe/share/cookie/byline/nav) → dedupe adjacent
+    lines → expand abbreviations → normalise punctuation and whitespace.
+    Never raises; returns "" only for empty/whitespace input.
+    """
+    if not text or not text.strip():
+        return ""
+    t = html.unescape(text)
+    t = _fix_mojibake(t)
+    t = unicodedata.normalize("NFC", t).translate(_GLYPHS)
+    t = t.replace("\r\n", "\n").replace("\r", "\n")
+
+    # Structure glyphs that must go before line handling.
+    t = _RE_TAG.sub(" ", t)
+    t = _RE_MD_LINK.sub(r"\1", t)          # [text](url) → text, ![alt](src) → alt
+    # "Read more at https://..." leaves a dangling "Read more at" once the URL goes.
+    t = re.sub(r"\b(?:read|learn|see|find out) more (?:at|on|here|via)\s*:?\s*" + _RE_URL.pattern + r"[.,]?", " ", t, flags=re.I)
+    t = _RE_URL.sub(" ", t)
+    t = _RE_EMAIL.sub(" ", t)
+    t = _RE_HANDLE.sub(" ", t)
+    t = _RE_HASHTAG.sub(r"\1", t)
+    t = _RE_MD_RULE.sub("", t)
+    t = _RE_MD_HEADING.sub("", t)
+    t = _RE_MD_QUOTE.sub("", t)
+    t = _RE_MD_BULLET.sub("", t)
+    t = _RE_MD_EMPH.sub(r"\2", t)
+    t = _RE_MD_EMPH.sub(r"\2", t)          # nested ***bold italic***
+    t = _RE_CITATION.sub("", t)
+    t = _RE_SHORT_BRACKET.sub("", t)
+    t = _RE_MEDIA_PAREN.sub("", t)
+    t = t.replace("*", "").replace("`", "").replace("~", "")
+
+    # Line pass: strip, drop boilerplate, drop exact repeats of the previous line.
+    # "|" is still intact here so pipe-separated nav bars can be recognised.
+    lines, prev = [], None
+    for raw in t.split("\n"):
+        line = _RE_SPACES.sub(" ", raw).strip(" -–—•·|:;,")
+        line = line.strip()
+        if not line:
+            lines.append("")
+            continue
+        if _is_boilerplate_line(line):
+            continue
+        if prev is not None and line.lower() == prev.lower():
+            continue
+        lines.append(line)
+        prev = line
+    t = "\n".join(lines).replace("|", ", ")
+
+    # Spoken forms.
+    for rx, rep in _ABBREVIATIONS:
+        t = rx.sub(rep, t)
+    t = _RE_RANGE_DASH.sub(" to ", t)
+    t = re.sub(r"\s*[—–]\s*", ", ", t)      # em/en dash as a spoken pause
+    t = re.sub(r"(?<=\w)\s*/\s*(?=\w)", " or ", t)   # and/or, he/she
+    t = t.replace("&", " and ")
+    t = _RE_MULTI_PUNCT.sub(r"\1", t)
+    t = re.sub(r",\s*,+", ",", t)
+    t = re.sub(r"\.{4,}", "...", t)
+    t = re.sub(r'^[\s"\']*[,.;:]+\s*', "", t, flags=re.M)   # leading orphan punctuation
+    t = _RE_SPACE_BEFORE_PUNCT.sub(r"\1", t)
+    t = _RE_SPACES.sub(" ", t)
+    t = re.sub(r" *\n *", "\n", t)
+    t = _RE_BLANK_LINES.sub("\n\n", t)
+    return t.strip()
+
+
+def clean_text(text, *, api_key="", instructions="", model_name=DEFAULT_CLEAN_MODEL, progress=None):
     """Clean text for listening. Never raises: on any failure the input is returned.
+
+    Default: clean_text_rules() — no network, no key, no spend. ``api_key`` and
+    ``model_name`` are accepted for compatibility and only matter when the
+    operator has opted in to LLM cleaning with DAB_LLM_CLEAN=1 (and, for the
+    paid Gemini rung, ENABLE_GEMINI=1 as well).
+    """
+    if not llm_clean_enabled():
+        _say(progress, "[2/5] Cleaning text (rule-based, no LLM)...")
+        try:
+            cleaned = clean_text_rules(text, instructions)
+        except Exception as e:  # noqa: BLE001 — a regex edge case must not fail the job
+            _say(progress, f"[2/5] Rule-based cleaning failed ({e}) — using raw text.")
+            return text
+        return cleaned if cleaned.strip() else text
+    return _clean_text_llm(text, api_key=api_key, instructions=instructions,
+                           model_name=model_name, progress=progress)
+
+
+def _clean_text_llm(text, *, api_key, instructions, model_name, progress):
+    """OPT-IN (DAB_LLM_CLEAN=1): clean via llm_fallback's provider chain.
 
     Inputs longer than CLEAN_CHUNK_CHARS are split on paragraph boundaries,
     cleaned chunk by chunk and rejoined; a chunk every provider fails on is kept
-    raw rather than dropped, so the listener never loses a section."""
-    if not api_key:
-        _say(progress, "[2/5] No Gemini API key — skipping cleaning, using raw text.")
-        return text
+    raw rather than dropped, so the listener never loses a section. Gemini is
+    only handed to the chain when ENABLE_GEMINI=1 (see _configure_gemini)."""
     try:
         model = _configure_gemini(api_key, model_name)
+        if api_key and model is None and not gemini_enabled():
+            _say(progress, "[2/5] Gemini key present but ENABLE_GEMINI not set — free chain only.")
         chunks = split_text(text, CLEAN_CHUNK_CHARS)
         if len(chunks) > 1:
             _say(progress, f"[2/5] Long text ({len(text):,} chars) — cleaning in {len(chunks)} chunks...")
