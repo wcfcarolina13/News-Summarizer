@@ -167,7 +167,6 @@ def test_build_clean_prompt_with_and_without_instructions():
 # clean_text: rule-based by default (no LLM, no key, no spend)
 # ---------------------------------------------------------------------------
 def test_clean_text_default_is_rule_based_and_never_calls_llm(monkeypatch):
-    monkeypatch.delenv("DAB_LLM_CLEAN", raising=False)
 
     def boom(*a, **kw):
         raise AssertionError("LLM chain must not be called by default")
@@ -181,7 +180,6 @@ def test_clean_text_default_is_rule_based_and_never_calls_llm(monkeypatch):
 
 
 def test_clean_text_default_with_no_key_still_cleans(monkeypatch):
-    monkeypatch.delenv("DAB_LLM_CLEAN", raising=False)
     assert audio_jobs.clean_text("raw text", api_key="") == "raw text"
     assert audio_jobs.clean_text("raw   text\n\n\n\nmore words here", api_key="") == "raw text\n\nmore words here"
     assert audio_jobs.clean_text_rules("More") == ""  # a lone nav word is chrome, not prose
@@ -217,6 +215,67 @@ def test_clean_text_rules_keeps_sentences_that_mention_ctas():
     line = "Dr. Smith said investors should subscribe to the view that growth will continue through next year."
     out = audio_jobs.clean_text_rules(line)
     assert out.startswith("Doctor Smith said investors should subscribe")
+
+
+def test_clean_text_rules_keeps_short_sentences_with_chrome_vocabulary():
+    """A short line is the normal shape of a news sentence. Chrome vocabulary
+    alone ("trending", "promoted", "cookie", "newsletter", a leading "By" or
+    "Updated") must never delete one — that is silent content loss."""
+    kept = [
+        "Bitcoin is trending higher this week.",
+        "Apple promoted John Ternus to CEO.",
+        "The deal was sponsored by Visa.",
+        "Loading docks were full.",
+        "The cookie ban takes effect in May.",
+        "Updated guidance points to a stronger fourth quarter.",
+        "By Friday the market had recovered.",
+        "Why the Fed's newsletter problem matters",
+        "Copyright law is changing fast.",
+        "Meta will log in users automatically.",
+        "Getty Images sued Stability AI.",
+        "Meta changed its privacy policy.",
+        "Follow us into the next section, where we explain.",
+    ]
+    for line in kept:
+        assert audio_jobs.clean_text_rules(line) == line, line
+    out = audio_jobs.clean_text_rules("\n".join(kept))
+    assert out.count("\n") == len(kept) - 1
+
+
+def test_clean_text_rules_still_drops_real_chrome():
+    dropped = [
+        "Subscribe", "Subscribe to our newsletter", "Sign up for our free daily newsletter.",
+        "Log in to continue reading.", "Click here to sign up", "Read more", "Newsletter",
+        "Cookie settings", "Privacy policy", "Advertisement", "Sponsored content", "Promoted",
+        "Trending now", "Loading...", "Follow us on X", "By Jane Doe", "By Jane Doe and John Roe",
+        "Updated 3 hours ago", "Published: Oct 1, 2026", "Photo: Jane Doe/Getty Images",
+        "Source: company filings", "Reporting by Jane Doe; Editing by John Roe.",
+        "We use cookies to improve your experience.", "5 min read", "Share this article",
+        "Home | News | Tech", "Related stories", "Most popular",
+    ]
+    for line in dropped:
+        assert audio_jobs.clean_text_rules(line) == "", line
+
+
+def test_clean_text_rules_leaves_slashes_and_comparisons_alone():
+    out = audio_jobs.clean_text_rules(
+        "It runs 24/7 at 60 km/h on 10/01/2026 over TCP/IP. If x < 5 and y > 3, he/she wins and/or draws. "
+        "It cost $5 – $10.")
+    assert out == ("It runs 24/7 at 60 km/h on 10/01/2026 over TCP/IP. If x < 5 and y > 3, "
+                   "he or she wins and or draws. It cost $5 to $10.")
+    assert audio_jobs.clean_text_rules("2026. That was the year.") == "2026. That was the year."
+
+
+def test_llm_clean_flag_is_read_from_dotenv(monkeypatch, tmp_path):
+    """The MCP server is launched with no env block, so .env must work."""
+    import api_usage_tracker
+
+    monkeypatch.delenv("DAB_LLM_CLEAN", raising=False)
+    monkeypatch.setattr(api_usage_tracker, "_get_usage_path", lambda: str(tmp_path / "api_usage.json"))
+    monkeypatch.setattr(api_usage_tracker.os.path, "abspath", lambda p: str(tmp_path / "x.py"))
+    assert audio_jobs.llm_clean_enabled() is False
+    (tmp_path / ".env").write_text("DAB_LLM_CLEAN=1\n")
+    assert audio_jobs.llm_clean_enabled() is True
 
 
 def test_clean_text_rules_repairs_mojibake():

@@ -502,9 +502,9 @@ def api_summarize():
     """Start YouTube summarization task."""
     data = request.json
 
-    api_key = data.get('apiKey')
-    if not api_key:
-        return jsonify({'error': 'API key required'}), 400
+    # Optional: get_youtube_news summarises on the free LLM chain and only
+    # uses a Gemini key under ENABLE_GEMINI=1.
+    api_key = data.get('apiKey') or ''
 
     # Build arguments
     args = []

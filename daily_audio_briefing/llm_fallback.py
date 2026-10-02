@@ -258,9 +258,16 @@ _LOCAL_ENABLED = os.environ.get("ENABLE_LOCAL_FALLBACK", "1").lower() in ("1", "
 # process environment or the data-dir .env, set DAB_LLM_CLEAN=1 if you also
 # want LLM-based cleaning in the Reading List / MCP path, raise
 # "monthly_budget_usd" in api_usage.json, and restart the GUI / MCP server.
-# The value is read from the environment first and the script-dir .env second
-# (the old os.environ-only read made an .env setting a silent no-op).
-_GEMINI_ENABLED = (os.environ.get("ENABLE_GEMINI") or _load_key("ENABLE_GEMINI") or "0").strip().lower() in ("1", "true", "yes")
+# The flag is api_usage_tracker.gemini_enabled(): environment first, then the
+# data-dir / script-dir .env, read per call. One reader for all three gates —
+# an import-time copy here read only the script-dir .env, so in a frozen build
+# the documented data-dir setting opened two gates and left this one shut.
+def _gemini_enabled() -> bool:
+    try:
+        from api_usage_tracker import gemini_enabled
+        return gemini_enabled()
+    except Exception:
+        return False  # cannot read the flag -> stay on the free chain
 
 # A/B switch for the briefing summarizer (see module docstring). Only the
 # summarizer call sites honour it; cleaning / extraction keep the normal chain.
@@ -435,7 +442,7 @@ def generate_with_fallback(
     # Skipped entirely unless ENABLE_GEMINI=1. This is the zero-spend default:
     # even when a gemini_model is handed in, we do not make a paid call. The
     # free stacked providers + local floor below cover summarization at $0.
-    if gemini_model is not None and not _GEMINI_ENABLED:
+    if gemini_model is not None and not _gemini_enabled():
         gemini_failed_reason = "skipped: Gemini disabled (set ENABLE_GEMINI=1 to allow paid calls)"
         _log(f"Gemini skipped for {caller}: ENABLE_GEMINI not set — going straight to free chain")
     elif gemini_model is not None:

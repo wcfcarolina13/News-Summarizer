@@ -130,6 +130,11 @@ def main():
     api_key = (llm_fallback._load_key("GEMINI_API_KEY") or "") if use_gemini else ""
     if use_gemini and not api_key:
         sys.exit("GEMINI_API_KEY not set")
+    # _gemini() calls the SDK directly, outside api_usage_tracker, so it checks
+    # the app-wide paid switch itself: nothing in the repo spends without it.
+    from api_usage_tracker import gemini_enabled
+    if use_gemini and not gemini_enabled():
+        sys.exit("--with-gemini is a PAID call: also set ENABLE_GEMINI=1 (environment or .env)")
     side_a = args.gemini_model if use_gemini else args.a
     with open(os.path.join(APP, "custom_instructions.txt")) as f:
         instructions = f.read()

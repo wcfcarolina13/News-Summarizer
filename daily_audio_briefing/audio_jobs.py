@@ -366,16 +366,15 @@ CLEAN_MAX_TOKENS_CAP = 8192
 # Nothing else needs to change — the Gemini code paths are intact below.
 # ---------------------------------------------------------------------------
 LLM_CLEAN_ENV = "DAB_LLM_CLEAN"
-GEMINI_ENV = "ENABLE_GEMINI"
-
-
-def _env_flag(name):
-    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
 
 
 def llm_clean_enabled():
-    """True only when the operator opted in to LLM-based cleaning."""
-    return _env_flag(LLM_CLEAN_ENV)
+    """True only when the operator opted in to LLM-based cleaning.
+
+    Read the same way as ENABLE_GEMINI (environment, then .env): the MCP server
+    is launched with no env block, so .env is the only place to set it."""
+    from api_usage_tracker import env_flag
+    return env_flag(LLM_CLEAN_ENV)
 
 
 def gemini_enabled():
@@ -431,14 +430,15 @@ def _clean_max_tokens(chunk):
 # reader, so the bar is "sounds right when spoken": no URLs, no markdown
 # glyphs, no nav/footer/cookie boilerplate, no mojibake, sane whitespace.
 # ---------------------------------------------------------------------------
-_RE_TAG = re.compile(r"<[^>\n]{1,200}>")
+# Tag-shaped only ("<p>", "</div>", "<!-- x -->"), so "x < 5 and y > 3" survives.
+_RE_TAG = re.compile(r"<(?:/?[A-Za-z]|!)[^>\n]{0,200}>")
 _RE_URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
 _RE_EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 _RE_HANDLE = re.compile(r"(?<![\w.])@\w{2,}")
 _RE_HASHTAG = re.compile(r"(?<!\w)#(\w+)")
 _RE_MD_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+", re.M)
 _RE_MD_QUOTE = re.compile(r"^\s{0,3}>\s?", re.M)
-_RE_MD_BULLET = re.compile(r"^\s*(?:[-*+•▪●◦‣]|\d+[.)])\s+", re.M)
+_RE_MD_BULLET = re.compile(r"^\s*(?:[-*+•▪●◦‣]|\d{1,2}[.)])\s+", re.M)
 _RE_MD_RULE = re.compile(r"^\s*(?:[-*_]\s*){3,}$", re.M)
 _RE_MD_EMPH = re.compile(r"(\*{1,3}|_{1,3}|~~)(?=\S)(.+?)(?<=\S)\1")
 _RE_MD_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
@@ -452,44 +452,65 @@ _RE_MULTI_PUNCT = re.compile(r"([!?])\1{1,}")
 _RE_SPACE_BEFORE_PUNCT = re.compile(r"\s+([,.;:!?])")
 _RE_SPACES = re.compile(r"[ \t    ]+")
 _RE_BLANK_LINES = re.compile(r"\n{3,}")
-_RE_RANGE_DASH = re.compile(r"(?<=\d)\s*[–‑]\s*(?=\d)")
+_RE_RANGE_DASH = re.compile(r"(?<=\d)\s*[–‑]\s*(?=[$€£]?\d)")
 
-# Whole-line boilerplate. A line is dropped when it is SHORT (<= _BOILERPLATE_MAX
-# chars AND <= _BOILERPLATE_MAX_WORDS words) and matches one of these. A real
-# sentence that merely mentions "subscribe" or "read more" runs longer than a
-# nav/CTA line and survives.
+# Whole-line boilerplate. Only SHORT lines (<= _BOILERPLATE_MAX chars AND
+# <= _BOILERPLATE_MAX_WORDS words) are candidates, and a short line is the
+# normal shape of a news sentence, so a bare keyword is never enough: "Bitcoin
+# is trending higher." and "Apple promoted Ternus to CEO." are the payload.
+# Two tiers:
+#   _CHROME_PATTERNS  shapes no article sentence takes — a nav list, a line that
+#                     OPENS with a call to action, a byline, a caption, a date
+#                     stamp. Anchored, so a mention mid-sentence does not match.
+#   _LABEL_PATTERNS   chrome vocabulary; drops a line only when it is a label:
+#                     <= _LABEL_MAX_WORDS words and no sentence-ending punctuation
+#                     ("Newsletter", "Cookie settings", "Privacy policy").
 _BOILERPLATE_MAX = 140
 _BOILERPLATE_MAX_WORDS = 12
-_BOILERPLATE_PATTERNS = [
+_LABEL_MAX_WORDS = 4
+_CHROME_PATTERNS = [
     # "Home | News | Tech" / "Share · Print · Email": a short list of short items
     r"^\s*(?:[\w&'’ -]{1,20}\s*[|·•›»/]\s*){1,8}[\w&'’ -]{1,20}\s*$",
-    r"\bthis (?:article|story|post|piece) (?:was |is )?(?:first |originally )?(?:published|appeared)\b",
-    r"\bsubscribe\b", r"\bsign[\s-]?up\b", r"\bsign[\s-]?in\b", r"\blog[\s-]?in\b",
-    r"\bnewsletter\b", r"\bclick here\b", r"\bread more\b", r"\bcontinue reading\b",
-    r"\blearn more\b", r"\bshare (?:this|on|via)\b", r"\bfollow (?:us|me|him|her|them)\b",
-    r"\bcookies?\b", r"\bprivacy policy\b", r"\bterms (?:of|and) (?:service|use|conditions)\b",
-    r"\badvertis(?:ement|ing)\b", r"\bsponsored\b", r"\bpromoted\b",
-    r"\brelated (?:articles?|stories|posts|content|links?)\b", r"\byou (?:might|may) also like\b",
-    r"\brecommended for you\b", r"\bmost (?:read|popular)\b", r"\btrending\b",
-    r"\ball rights reserved\b", r"©|\(c\)\s*\d{4}", r"\bcopyright\b",
-    r"\bskip to (?:main )?content\b", r"\baccept (?:all )?cookies\b", r"\bmanage (?:cookies|preferences)\b",
-    r"\bphoto(?:graph)?s? (?:by|credit|courtesy)\b", r"\bimage (?:credit|source|via)\b",
-    r"\bgetty images\b", r"\bcredit:", r"\bsource:", r"\bvia:",
-    r"\bloading\b", r"\bplease wait\b", r"\bopen in app\b", r"\bdownload (?:the|our) app\b",
-    r"\bleave a (?:reply|comment)\b", r"^\s*comments?\s*(?:\(\d+\))?\s*$", r"\bview (?:all )?comments\b",
-    r"\bmin(?:ute)?s? read\b", r"\bread time\b",
-    r"\babout the author\b", r"\bauthor bio\b", r"\breport(?:ing)? by\b", r"\bediting by\b",
+    r"^\W*this (?:article|story|post|piece) (?:was |is )?(?:first |originally )?(?:published|appeared)\b",
+    r"^\W*(?:subscribe|sign[\s-]?up|sign[\s-]?in|log[\s-]?in)\b(?:\s+(?:to|for|now|today|here|free|with)\b|\W*$)",
+    r"^\W*click here\b", r"\bclick here\W*$",
+    r"^\W*(?:read|learn|see|find out) more\b", r"\b(?:read|learn) more\W*$",
+    r"^\W*continue reading\b", r"\bcontinue reading\W*$",
+    r"^\W*share (?:this|on|via)\b", r"^\W*follow (?:us|me) (?:on|at)\b",
+    r"\ball rights reserved\b", r"©|\(c\)\s*\d{4}", r"^\W*copyright\s+(?:\(c\)\s*)?\d{4}\b",
+    r"\bskip to (?:main )?content\b", r"\baccept (?:all )?cookies\b", r"^\W*manage (?:cookies|preferences)\W*$",
+    r"^\W*(?:we|this (?:web)?site) uses? cookies\b", r"^\W*cookies help\b",
+    r"^\W*related (?:articles?|stories|posts|content|links?|reading)\b", r"^\W*you (?:might|may) also like\b",
+    r"^\W*recommended for you\b", r"^\W*most (?:read|popular|viewed|shared)\W*$",
+    r"^\W*trending(?: now| topics| stories)?\W*$", r"^\W*(?:sponsored|promoted)(?: content| post| by\b.*)?\W*$",
+    r"^\W*(?:photo(?:graph)?|image|illustration|video|graphic|picture)s?\s*(?:by\b|credit\b|courtesy\b|via\b|:)",
+    r"\bgetty images\W*$", r"^\W*(?:credit|source|via)s?\s*:",
+    r"^\W*loading\W*$", r"^\W*please wait\b", r"\bopen in (?:the )?app\b", r"\b(?:download|get) (?:the|our) app\b",
+    r"^\W*leave a (?:reply|comment)\b", r"^\s*comments?\s*(?:\(\d+\))?\s*$", r"^\W*view (?:all )?comments\b",
+    r"\b\d+[\s-]*min(?:ute)?s?[\s-]+read\b", r"^\W*read(?:ing)? time\b",
+    r"^\W*about the author\b", r"^\W*author bio\b", r"^\W*(?:additional )?(?:reporting|editing|writing) by\b",
     r"\bcontributed to this (?:report|article|story)\b",
-    r"^\s*by\s+[A-Z][\w.'’-]+(?:\s+[A-Z][\w.'’-]+){0,4}\s*$",  # byline
+    # Byline: "By" + capitalised names only. (?-i:) keeps the capital meaningful
+    # under re.I, so "By Friday the market had recovered" is not a byline.
+    r"^\s*by\s+(?-i:[A-Z])[\w.'’-]+(?:,?\s+(?:and\s+|&\s+)?(?-i:[A-Z])[\w.'’-]+){0,5}\s*$",
     r"^\s*(?:home|news|menu|search|share|print|email|tweet|pin|more|next|previous|back|close|play|pause|mute)\s*$",
     r"^\s*(?:facebook|twitter|x|linkedin|instagram|youtube|tiktok|reddit|whatsapp|telegram|threads|bluesky|mastodon)(?:\s*[|/,·•]\s*\w+)*\s*$",
-    r"^\s*(?:updated|published|posted|last modified)\b", r"^\s*(?:tags?|topics?|categories|filed under)\s*:",
-    r"^\s*(?:listen|watch|read)\s*(?:now|next|more|this)?\s*$", r"\bget the app\b",
-    r"\bjoin (?:our|the) (?:community|discord|slack|mailing list)\b",
-    r"\bbecome a (?:member|supporter|subscriber)\b", r"\bsupport (?:our|independent) journalism\b",
+    # Date stamp: "Updated 3 hours ago", "Published: Oct 1" — not "Updated guidance points to...".
+    r"^\s*(?:updated|published|posted|last (?:modified|updated))\b[:\s]*(?:on\s+|at\s+)?"
+    r"(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s*\d|today|yesterday|just now|an? \w+ ago)",
+    r"^\s*(?:tags?|topics?|categories|filed under)\s*:",
+    r"^\s*(?:listen|watch|read)\s*(?:now|next|more|this)?\s*$",
+    r"^\W*join (?:our|the) (?:community|discord|slack|mailing list|newsletter)\b",
+    r"^\W*become a (?:member|supporter|subscriber)\b", r"^\W*support (?:our|independent) journalism\b",
     r"^\s*(?:ad|ads|advert)\s*$", r"^\s*(?:source|credit)s?\s*$",
 ]
-_RE_BOILERPLATE = re.compile("|".join(f"(?:{p})" for p in _BOILERPLATE_PATTERNS), re.I)
+_LABEL_PATTERNS = [
+    r"\bsubscribe\b", r"\bsign[\s-]?(?:up|in)\b", r"\blog[\s-]?in\b", r"\bnewsletters?\b",
+    r"\bcookies?\b", r"\bprivacy policy\b", r"\bterms (?:of|and) (?:service|use|conditions)\b",
+    r"\badvertis(?:ement|ing)\b", r"\bfollow us\b",
+]
+_RE_CHROME = re.compile("|".join(f"(?:{p})" for p in _CHROME_PATTERNS), re.I)
+_RE_LABEL = re.compile("|".join(f"(?:{p})" for p in _LABEL_PATTERNS), re.I)
 
 # Spoken forms for abbreviations that TTS engines read as letters or trip on.
 # Only unambiguous ones: "St." (street/saint) and "No." (number/no) are left alone.
@@ -541,9 +562,13 @@ def _fix_mojibake(text):
 def _is_boilerplate_line(line):
     if not re.search(r"[A-Za-zÀ-ɏ]", line):
         return True  # digits/punctuation only — a date stamp, a counter, a divider
-    if len(line) > _BOILERPLATE_MAX or len(line.split()) > _BOILERPLATE_MAX_WORDS:
+    words = len(line.split())
+    if len(line) > _BOILERPLATE_MAX or words > _BOILERPLATE_MAX_WORDS:
         return False  # sentence-length: content, even if it mentions "subscribe"
-    return bool(_RE_BOILERPLATE.search(line))
+    if _RE_CHROME.search(line):
+        return True
+    is_sentence = line.rstrip("\"')]")[-1:] in ".?!"
+    return words <= _LABEL_MAX_WORDS and not is_sentence and bool(_RE_LABEL.search(line))
 
 
 def clean_text_rules(text, instructions=""):
@@ -608,7 +633,10 @@ def clean_text_rules(text, instructions=""):
         t = rx.sub(rep, t)
     t = _RE_RANGE_DASH.sub(" to ", t)
     t = re.sub(r"\s*[—–]\s*", ", ", t)      # em/en dash as a spoken pause
-    t = re.sub(r"(?<=\w)\s*/\s*(?=\w)", " or ", t)   # and/or, he/she
+    # Only the slashes that mean "or". A general rule turns 24/7, 10/01/2026,
+    # km/h and TCP/IP into "24 or 7"; the engine reads those better untouched.
+    t = re.sub(r"\band/or\b", "and or", t, flags=re.I)
+    t = re.sub(r"\b(he|his|him)/(she|her|hers)\b", r"\1 or \2", t, flags=re.I)
     t = t.replace("&", " and ")
     t = _RE_MULTI_PUNCT.sub(r"\1", t)
     t = re.sub(r",\s*,+", ",", t)

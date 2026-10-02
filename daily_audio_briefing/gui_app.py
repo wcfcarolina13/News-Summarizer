@@ -7672,7 +7672,9 @@ Transcript:
         if not value.isdigit():
             value = "7"
 
-        self.save_api_key(api_key)
+        # A blank field must not overwrite a stored key with an empty one.
+        if api_key:
+            self.save_api_key(api_key)
 
         # Calculate cutoff date (start) and end_date
         from datetime import datetime, timedelta

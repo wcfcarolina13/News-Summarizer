@@ -28,10 +28,8 @@ from bs4 import BeautifulSoup
 
 # Gemini is NOT used here. summarize_items_with_ai() and create_basic_summary()
 # are both rule-based (the AI pass dropped items, so it was removed long ago);
-# the api_key argument is accepted only for signature compatibility. The old
-# top-level `import google.generativeai` was dead code (HAS_GENAI was never
-# read) and is gone, so this module runs without the paid SDK installed.
-HAS_GENAI = False
+# the api_key argument is accepted only for signature compatibility, and the
+# module runs without the paid SDK installed.
 
 
 def get_data_directory():

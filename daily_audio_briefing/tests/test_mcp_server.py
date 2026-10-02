@@ -290,7 +290,6 @@ def test_urls_to_audio_default_never_touches_gemini_or_llm(tmp_path, stubbed, mo
     with no key loaded and no LLM call by default: rule-based cleaning only."""
     from tests.test_audio_jobs import GOOD_HTML, _Resp
 
-    monkeypatch.delenv("DAB_LLM_CLEAN", raising=False)
     monkeypatch.setattr(audio_jobs.requests, "get", lambda url, **kw: _Resp(GOOD_HTML))
     monkeypatch.setattr(audio_jobs, "is_public_http_url", lambda u: True)
 

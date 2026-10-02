@@ -5,6 +5,23 @@ All notable changes to the Daily Audio Briefing, newest first. Format follows
 deployed from the working tree, so entries are dated rather than tied to release
 tags.
 
+## 2026-10-01 (paid Gemini off by default)
+
+### Changed
+- **The paid Gemini API is unreachable unless `ENABLE_GEMINI=1`** (73d9cc1). Bradley's GCP project kept billing small amounts with the app "disabled". Three gates, one flag: no default path builds a Gemini model (`audio_jobs._configure_gemini`, `SourceFetcher._get_model`, `get_youtube_news.setup_gemini`, `grid_api`, the GUI all return `None`); `llm_fallback` skips the Gemini rung; `api_usage_tracker.tracked_generate` raises `GeminiDisabled` (a `BudgetExceeded` subclass, so existing except-sites fall through to the free chain). A missing Gemini key no longer blocks the daily pipeline, the unified fetch, URL fetching, Direct Audio cleaning, `get_youtube_news` or the web dashboard's summarize endpoint.
+- **Reading List / MCP `urls_to_audio` cleaning is rule-based by default** (`audio_jobs.clean_text_rules`): no LLM, no key, offline. `DAB_LLM_CLEAN=1` switches back to the free LLM chain. The profile's free-form `article_instructions` only apply on the LLM path; regexes cannot honour them. The MCP server no longer loads the Gemini key at all unless `DAB_LLM_CLEAN=1`.
+
+### Fixed (review of 73d9cc1)
+- **The rule-based cleaner deleted short news sentences.** Any line of 12 words or fewer containing a chrome keyword was dropped, and a short line is the normal shape of a news sentence: "Bitcoin is trending higher this week.", "Apple promoted John Ternus to CEO.", "The cookie ban takes effect in May." all vanished. Two causes: bare keywords (`trending`, `promoted`, `sponsored`, `loading`, `cookies`, `copyright`, `newsletter`, `log in`) matched anywhere in the line, and the union was compiled with `re.I`, so the byline pattern's `[A-Z]` matched lowercase and every short line opening with "By" was a byline ("By Friday the market had recovered."); a leading "Updated"/"Published" was a date stamp. Now two tiers: anchored chrome *shapes* (nav list, a line that opens with a call to action, byline with capitalised names via `(?-i:)`, caption, real date stamp) and a small *label* vocabulary that drops a line only at 4 words or fewer with no sentence-ending punctuation. On two live articles the cleaner now drops zero lines.
+- **Slashes, comparisons and currency ranges were mangled.** `/` became " or " everywhere ("24 or 7", "10 or 01 or 2026", "km or h", "TCP or IP"): now only `and/or` and `he/she`-style pairs. The tag stripper ate `x < 5 and y > 3`: now tag-shaped matches only. `$5 – $10` read as "$5, $10": now "$5 to $10". A line opening "2026. " lost the year to the numbered-list rule: now 1-2 digits.
+- **`ENABLE_GEMINI` had two readers that could disagree.** `llm_fallback` cached it at import from the script-dir `.env`; the tracker read data-dir then script-dir per call. In a frozen build the documented data-dir setting opened two gates and left the chain's shut. All three gates now call `api_usage_tracker.gemini_enabled()` (the chain fails closed if it cannot). `DAB_LLM_CLEAN` was `os.environ`-only, so the `.env` line that `.env.example` documents was a silent no-op for the MCP server, which is launched with no env block: it now uses the same reader (`env_flag`).
+- **A blank key field could erase the stored Gemini key.** With the "key required" guard gone, the GUI's unified fetch called `save_api_key("")`, rewriting `GEMINI_API_KEY=` empty. Saved only when non-empty.
+- `scripts/ab_summarize.py --with-gemini` calls the SDK directly, outside the tracker; it now also requires `ENABLE_GEMINI=1`, so the flag is the single paid switch for the whole repo.
+- `tests/conftest.py` pins both switches off for the suite so a local `.env` opt-in cannot send an un-stubbed test to the network.
+
+### Verified
+- Both MCP tools run end to end (`text_to_audio`, `urls_to_audio` on a live article) with an empty environment, `google.generativeai` un-importable, the Gemini hosts blocked at DNS and key loading set to raise: both jobs `done`, zero LLM-chain calls, zero `tracked_generate` calls, only the article host resolved, `api_usage.json` unchanged. 257 passing.
+
 ## 2026-09-11 (MCP server lifetime)
 
 ### Fixed

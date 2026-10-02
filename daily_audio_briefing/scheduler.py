@@ -926,7 +926,7 @@ class Scheduler:
         from api_usage_tracker import gemini_enabled
         api_key = (fm.load_api_key() or os.environ.get("GEMINI_API_KEY", "")) if gemini_enabled() else ""
         if not api_key:
-            self._log(task.id, "[Pipeline] Gemini off (ENABLE_GEMINI unset) — summarising on the free chain only")
+            self._log(task.id, "[Pipeline] Gemini off (ENABLE_GEMINI unset, or no key) — summarising on the free chain only")
 
         # --- Pre-flight budget check ---
         from api_usage_tracker import get_tracker

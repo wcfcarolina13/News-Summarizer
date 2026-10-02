@@ -107,8 +107,8 @@ class GeminiDisabled(BudgetExceeded):
     Subclasses BudgetExceeded so every existing ``except BudgetExceeded`` site
     (llm_fallback, the GUI) treats it as "skip the paid rung, use the free
     chain" without any change. This is the innermost of three gates: every
-    generate_content() in the codebase goes through tracked_generate, so even
-    a caller that builds its own Gemini model cannot spend without the flag.
+    generate_content() in the app goes through tracked_generate, so even a
+    caller that builds its own Gemini model cannot spend without the flag.
     """
 
     def __init__(self):
@@ -117,16 +117,21 @@ class GeminiDisabled(BudgetExceeded):
         Exception.__init__(self, "Gemini disabled: set ENABLE_GEMINI=1 to allow paid Gemini calls")
 
 
-def gemini_enabled() -> bool:
-    """ENABLE_GEMINI from the environment, else the script-dir / data-dir .env."""
-    val = os.environ.get("ENABLE_GEMINI")
+def env_flag(name: str) -> bool:
+    """An opt-in switch: the environment wins, else the data-dir / script-dir .env.
+
+    Read on every call (not cached at import) so a long-lived process sees an
+    edit, and every gate sharing a flag agrees on its value. Unset, unreadable
+    or anything but 1/true/yes is False.
+    """
+    val = os.environ.get(name)
     if val is None:
         for env_path in (os.path.join(os.path.dirname(_get_usage_path()), ".env"),
                          os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")):
             try:
                 with open(env_path, "r") as f:
                     for line in f:
-                        if line.strip().startswith("ENABLE_GEMINI="):
+                        if line.strip().startswith(f"{name}="):
                             val = line.strip().split("=", 1)[1].strip().strip("'\"")
                             break
             except OSError:
@@ -134,6 +139,11 @@ def gemini_enabled() -> bool:
             if val is not None:
                 break
     return (val or "0").strip().lower() in ("1", "true", "yes")
+
+
+def gemini_enabled() -> bool:
+    """True only when the operator opted in to the PAID Gemini API (ENABLE_GEMINI=1)."""
+    return env_flag("ENABLE_GEMINI")
 
 
 # ---------------------------------------------------------------------------

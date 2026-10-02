@@ -25,7 +25,7 @@ A desktop + web application that creates personalized audio news briefings from 
 
 ### Requirements
 
-- **Google Gemini API key** (free tier available) - [Get one here](https://aistudio.google.com/apikey)
+- **A free LLM provider key** (Groq, Cloudflare, Mistral, Ollama Cloud or OpenRouter — see `.env.example`). A Google Gemini key is optional: Gemini is the only paid provider and stays off unless `ENABLE_GEMINI=1`
 - **FFmpeg** (optional, for audio compression):
   - macOS: `brew install ffmpeg`
   - Windows: `choco install ffmpeg` or [download manually](https://ffmpeg.org/download.html)
@@ -45,7 +45,7 @@ A desktop + web application that creates personalized audio news briefings from 
 - **Convert Articles to Audio**: Skip summarization and convert article text directly to audio
 - **Fetch Articles from URLs**: Paste one or multiple article URLs to fetch their content
 - **Auto-fetch URLs**: Automatically detect and fetch URLs pasted in the text area
-- **AI Text Cleaning**: Gemini cleans text for listening (removes URLs, CTAs, formatting, etc.)
+- **Text Cleaning**: rule-based by default (removes URLs, CTAs, formatting, etc. — no LLM, no key); `DAB_LLM_CLEAN=1` switches to the free LLM chain
 - **Smart Filenames**: Audio files named by date and topic (e.g., `2025-12-28_bitcoin-etf-approval.wav`)
 
 ### Use it from Claude (or any MCP client)
@@ -95,7 +95,7 @@ The app ships an [MCP](https://modelcontextprotocol.io) server so an AI agent on
 ## Quick Start
 
 1. **Launch the app**
-2. **Enter your Gemini API key** and click 💾 to save
+2. **Add a free LLM provider key to `.env`** (the Gemini key field is optional and unused unless `ENABLE_GEMINI=1`)
 3. **Configure news sources**: Click "Edit Sources" to add YouTube channels
 4. **Fetch news**: Set date range and click "Get YouTube News"
 5. **Generate audio**: Choose Fast (gTTS) or Quality (Kokoro) audio generation
@@ -135,13 +135,14 @@ cd News-Summarizer/daily_audio_briefing
 pip install -r requirements-desktop.txt
 
 # Set up your environment
-cp .env.example .env          # Then edit .env with your Gemini API key
+cp .env.example .env          # Then edit .env with a free LLM provider key
 cp sources.example.json sources.json  # Then edit with your own sources
 ```
 
 **You must use your own API keys.** No admin keys are included in the repo.
 
-- **Gemini API key** (required): Get one free at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
+- **Free LLM provider key** (one is enough): Groq, Cloudflare, Mistral, Ollama Cloud or OpenRouter — see `.env.example`
+- **Gemini API key** (optional, paid): ignored unless `ENABLE_GEMINI=1` is set — [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
 - **Google Sheets** (optional): Create a [GCP service account](https://console.cloud.google.com/iam-admin/serviceaccounts), download the JSON key, and save it as `google_credentials.json` in this directory
 - **Google Drive** (optional): Set up OAuth credentials and save as `drive_client_secret.json`
 

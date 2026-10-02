@@ -24,7 +24,7 @@ All source files are in `daily_audio_briefing/`.
 | `api_usage_tracker.py` | ~420 | Gemini API call tracking, daily/monthly limits, dollar budget cap, cooldown mode, cost estimation |
 | `web_app.py` | ~2850 | Flask web dashboard (scheduler, extraction, audio) — **NEVER read in full.** Use grep. |
 | `server_scheduler.py` | ~80 | Flask-integrated scheduler for cloud deployment |
-| `audio_jobs.py` | ~406 | Tk-free audio pipeline core (fetch → clean → combine → TTS); used by GUI dialogs and MCP server |
+| `audio_jobs.py` | ~940 | Tk-free audio pipeline core (fetch → clean → combine → TTS); used by GUI dialogs and MCP server. Cleaning is rule-based (`clean_text_rules`) unless `DAB_LLM_CLEAN=1` |
 | `mcp_server.py` | ~340 | stdio MCP server (`dab-mcp`): text/urls → audio jobs, status, voices; `--install` writes client config; `_Reloader` re-imports pipeline modules before a job when their source changed |
 | `job_store.py` | ~90 | JSON job records under `<data_dir>/jobs/` |
 | `mcp_config.py` | ~87 | Builds/merges the MCP client config for Claude Code + Claude Desktop |
@@ -135,6 +135,7 @@ The desktop app uses a **sidebar + page container** layout matching the web app:
 **Scheduler modes:** Local (embedded `Scheduler` class) or Cloud (`CloudSchedulerClient` REST wrapper). Switched via segmented button on Scheduler page. `_get_active_scheduler()` returns the active backend.
 
 ## Do NOT
+- Add a Gemini call that bypasses the paid switch: `ENABLE_GEMINI=1` (read by `api_usage_tracker.gemini_enabled()`) is the only way to spend. Build models via `audio_jobs.gemini_model_or_none`, call via `llm_fallback.generate_with_fallback`
 - Break the working development mode (`Launch Audio Briefing.command`)
 - Change the output folder structure (`Week_N_YYYY` format)
 - Remove any existing functionality

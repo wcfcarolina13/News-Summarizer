@@ -56,7 +56,7 @@ def test_openrouter_default_is_a_free_non_reasoning_model():
 def isolated(monkeypatch):
     """Every provider 'configured', Gemini off, local floor off, no override."""
     monkeypatch.setattr(llm_fallback, "_load_key", lambda env: "k")
-    monkeypatch.setattr(llm_fallback, "_GEMINI_ENABLED", False)
+    monkeypatch.setattr(llm_fallback, "_gemini_enabled", lambda: False)
     monkeypatch.setattr(llm_fallback, "_LOCAL_ENABLED", False)
     monkeypatch.setattr(llm_fallback, "_debug", False)
     monkeypatch.delenv("DAB_SUMMARIZER", raising=False)
