@@ -278,6 +278,15 @@ def test_llm_clean_flag_is_read_from_dotenv(monkeypatch, tmp_path):
     assert audio_jobs.llm_clean_enabled() is True
 
 
+def test_paragraph_text_keeps_spaces_around_inline_tags():
+    from bs4 import BeautifulSoup
+    html_doc = ("<div><p>Anthropic <a href='#'>released Claude</a> this morning, after challenges from "
+                "OpenAI's <a href='#'>GPT</a> and Google's <b>Gemini</b>, both released\n   this week.</p></div>")
+    out = audio_jobs._paragraph_text(BeautifulSoup(html_doc, "html.parser"))
+    assert out == ("Anthropic released Claude this morning, after challenges from "
+                   "OpenAI's GPT and Google's Gemini, both released this week.")
+
+
 def test_clean_text_rules_repairs_mojibake():
     bad = "\u2014".encode("utf-8").decode("cp1252") + " ok " + "\u00e9".encode("utf-8").decode("latin-1")
     assert audio_jobs.clean_text_rules("A " + bad + " B") == "A, ok \u00e9 B"

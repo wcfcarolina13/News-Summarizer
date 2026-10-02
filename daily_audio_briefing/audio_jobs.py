@@ -150,11 +150,14 @@ _CHROME_TAGS = ['header', 'aside']
 
 
 def _paragraph_text(elem):
-    """Joined text of an element's paragraphs worth reading aloud."""
-    return '\n\n'.join(
-        p.get_text(strip=True) for p in elem.find_all('p')
-        if len(p.get_text(strip=True)) > MIN_PARAGRAPH_CHARS
-    )
+    """Joined text of an element's paragraphs worth reading aloud.
+
+    Whitespace is collapsed, not stripped per text node: get_text(strip=True)
+    glues the words around every inline tag ("Anthropic<a>released</a>" →
+    "Anthropicreleased"), which the rule-based cleaner cannot undo.
+    """
+    texts = (' '.join(p.get_text().split()) for p in elem.find_all('p'))
+    return '\n\n'.join(t for t in texts if len(t) > MIN_PARAGRAPH_CHARS)
 
 
 def _extract_body(soup, *, strip_chrome):
