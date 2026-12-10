@@ -1,0 +1,95 @@
+<title>Narrator Voice Soundboard</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one column of voice rows, grouped by engine; play button left, name and description right */
+:root {
+  --bg: #f7f7f5; --fg: #1c1d1f; --muted: #62656b; --line: #dcdcd8; --panel: #ffffff; --accent: #8a4b2a; --ok: #2f6b3f;
+  --body: "IBM Plex Sans", -apple-system, system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #161718; --fg: #ececea; --muted: #a2a5aa; --line: #2e3033; --panel: #1f2022; --accent: #d9926a; --ok: #7fc28f; color-scheme: dark } }
+:root[data-theme="dark"] { --bg: #161718; --fg: #ececea; --muted: #a2a5aa; --line: #2e3033; --panel: #1f2022; --accent: #d9926a; --ok: #7fc28f; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font: 16px/1.55 var(--body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 28px 40px; }
+main { max-width: 680px; margin: 0 auto; display: grid; gap: 28px; }
+h1 { font-size: 26px; margin: 0; text-wrap: balance; }
+h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 4px; font-weight: 600; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+blockquote { margin: 0; padding: 12px 14px; border-left: 3px solid var(--line); color: var(--muted); font-size: 15px; }
+.group { display: grid; gap: 10px; }
+.note { font-size: 14px; color: var(--muted); }
+.row { display: grid; grid-template-columns: 44px 1fr; gap: 14px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.row > div { min-width: 0; }
+.row b { font-weight: 600; }
+.id { font-family: var(--mono); font-size: 13px; color: var(--accent); }
+.desc { font-size: 14px; color: var(--muted); }
+.tag { display: inline-block; font-size: 12px; font-family: var(--mono); padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); margin-left: 6px; }
+.tag.ready { color: var(--ok); border-color: var(--ok); }
+button.play { width: 44px; height: 44px; border-radius: 50%; border: 1.5px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; font-size: 16px; }
+button.play[aria-pressed="true"] { background: var(--accent); color: var(--bg); }
+button.play:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.bar { height: 3px; background: var(--line); border-radius: 2px; margin-top: 8px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+</style>
+
+<main>
+  <header style="display:grid;gap:8px">
+    <h1>Narrator voice soundboard</h1>
+    <p class="muted">Every voice here is free and runs on your Mac. Each clip reads the same opening lines of the first article, loudness-matched so you can compare fairly.</p>
+  </header>
+
+  <blockquote>Recently I did 14 consultations in one week, and almost every company had the same setup: 15 to 25 tools, a CRM with 12% utilization, and their best people typing the same data in over and over…</blockquote>
+
+  <section class="group">
+    <h2>Kokoro: what the audio tool uses today</h2>
+    <p class="note">These four are the only male voices installed for the tool. Any of them can be switched on today. None of them is raspy.</p>
+    <div class="list" data-group="kokoro"></div>
+  </section>
+
+  <section class="group">
+    <h2>Qwen3 voice design: raspy voices described in words</h2>
+    <p class="note">This model builds a voice from a written description, so I asked it for three raspy men. It is already downloaded, but the audio tool can't use it yet. That would take a small change to the tool. The voice can also come out a little different on each run.</p>
+    <div class="list" data-group="qwen"></div>
+  </section>
+</main>
+
+<script>
+const V = {
+  kokoro: [
+    ["kokoro-am_adam.mp3", "Adam", "am_adam", "American, deeper and flatter", 17.5],
+    ["kokoro-am_michael.mp3", "Michael", "am_michael", "American, warm, a bit smoother", 21.0],
+    ["kokoro-bm_george.mp3", "George", "bm_george", "British, older, lower", 19.1],
+    ["kokoro-bm_lewis.mp3", "Lewis", "bm_lewis", "British, mid-range", 19.4],
+  ],
+  qwen: [
+    ["qwen-gravel.mp3", "Gravel", "voice design", "Prompt: gravelly American man in his fifties, raspy like a lifelong smoker, low and unhurried", 18.9],
+    ["qwen-husky.mp3", "Husky", "voice design", "Prompt: husky man in his late thirties, slightly raspy and breathy, warm and relaxed", 22.4],
+    ["qwen-whiskey.mp3", "Whiskey", "voice design", "Prompt: deep raspy baritone in his forties, whiskey-rough, steady podcast-host pace", 22.2],
+  ],
+};
+let current = null;
+for (const [g, items] of Object.entries(V)) {
+  const box = document.querySelector(`[data-group="${g}"]`);
+  box.style.display = "grid"; box.style.gap = "10px";
+  items.forEach(([src, name, id, desc, secs], i) => {
+    const row = document.createElement("div"); row.className = "row";
+    row.innerHTML = `<button class="play" id="p-${g}-${i}" aria-pressed="false" aria-label="Play ${name}">▶</button>
+      <div><b>${name}</b> <span class="id">${id}</span>${g === "kokoro" ? '<span class="tag ready">works in the tool now</span>' : ''}
+      <div class="desc">${desc} · ${secs.toFixed(0)} s</div><div class="bar"><i></i></div></div>`;
+    const audio = new Audio(src); audio.preload = "none";
+    const btn = row.querySelector("button"), bar = row.querySelector(".bar i");
+    const stop = () => { audio.pause(); btn.textContent = "▶"; btn.setAttribute("aria-pressed", "false"); };
+    btn.onclick = () => {
+      if (!audio.paused) { stop(); return; }
+      if (current && current !== stop) current();
+      audio.play().catch(() => {}); btn.textContent = "❚❚"; btn.setAttribute("aria-pressed", "true"); current = stop;
+    };
+    audio.ontimeupdate = () => { bar.style.width = (100 * audio.currentTime / (audio.duration || secs)) + "%"; };
+    audio.onended = () => { stop(); bar.style.width = "0"; };
+    box.appendChild(row);
+  });
+}
+</script>
