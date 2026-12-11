@@ -5,6 +5,10 @@ All notable changes to the Daily Audio Briefing, newest first. Format follows
 deployed from the working tree, so entries are dated rather than tied to release
 tags.
 
+## 2026-12-11 (Workspace API change prep)
+
+- **feat(mcp)!: removed the agent-triggered Drive upload from `dab-mcp`** (b9dff27). `text_to_audio` / `urls_to_audio` no longer take `upload_to_drive` or `drive_folder`; the server instructions and docstrings now say output lands in the Reading List folder only. `audio_jobs.load_drive_folder_id` and `upload_outputs_to_drive` (MCP-only) are gone with their tests. Reason: from 2027-02-01 Google limits agents calling Workspace REST APIs directly. Old callers that still pass the params get a normal render: FastMCP drops unknown arguments, so nothing breaks and nothing uploads (regression tests assert the schema has no Drive params and that a call with `upload_to_drive=true` never touches `drive_manager`). The scheduled briefing's Drive upload (`scheduler._pipeline_drive_upload`) and Sheets export are untouched.
+
 ## 2026-09-03 (LLM chain review)
 
 - **refactor(rss): verbatim feeds have one source of truth.** Removed the hardcoded `VERBATIM_FEEDS` domain allowlist and `_is_verbatim_feed()` from `source_fetcher.py`; `_fetch_rss` now honours only the per-source `"verbatim": true` flag (the "Verbatim" checkbox on an RSS row in Edit Content Sources). Before, The Innermost Loop was verbatim via the allowlist while its checkbox showed unchecked. The flag is now set on that feed in both live `sources.json` copies (repo dev-mode file the daemon reads, and Application Support). Behaviour unchanged.
