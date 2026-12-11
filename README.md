@@ -58,7 +58,7 @@ The app ships an [MCP](https://modelcontextprotocol.io) server so an AI agent on
    - From source: `python3 daily_audio_briefing/mcp_server.py --install`
 3. Restart Claude Code / Claude Desktop. Ask: *"Read this article to me"* with a URL, or paste text and ask for audio. Files land in the app's **Reading List** folder.
 
-`--print-config` shows the JSON for other MCP clients; `--uninstall` removes it; `--check` verifies the install. Tools: `text_to_audio`, `urls_to_audio`, `get_job`, `list_jobs`, `list_voices`. Output lands in the app's Reading List folder only; the MCP server does not upload to Google Drive (removed 2026-12-11 ahead of Google's 2027-02-01 limits on agents calling Workspace APIs). The scheduled daily briefing still uploads to Drive on its own.
+`--print-config` shows the JSON for other MCP clients; `--uninstall` removes it; `--check` verifies the install. Tools: `text_to_audio`, `urls_to_audio`, `get_job`, `list_jobs`, `list_voices`. Output lands in the app's Reading List folder only; the MCP server does not upload to Google Drive (removed 2026-12-11 ahead of Google's 2027-02-01 limits on agents calling Workspace APIs). The scheduled daily briefing has its own Drive upload, which runs only when `AUDIO_ENABLED=1` (see "Turning audio back on").
 
 ### Data Extraction
 - **Newsletter Extraction**: Extract article links from newsletters (Beehiiv, Substack, etc.)
@@ -82,7 +82,7 @@ The scheduled briefing's audio is **paused by default** (since 2026-12-11). Each
 AUDIO_ENABLED=1
 ```
 
-That re-enables, for the scheduled briefing only: the GPU readiness gate, the Kokoro/gTTS render of the MP3, and the Google Drive upload of the briefing (text + audio) to the task's Drive folder. It is read on every run, so no daemon restart is needed. The Audio page, the Reading List and `dab-mcp` are not affected by this switch.
+That re-enables, for the scheduled briefing only: the GPU readiness gate, the Kokoro/gTTS render of the MP3, and the Google Drive upload of the briefing (text + audio) to the task's Drive folder. It is read on every run, so no daemon restart is needed. Items summarized while audio is paused are marked processed, so they are not voiced retroactively once you turn it back on. The Audio page, the Reading List and `dab-mcp` are not affected by this switch.
 
 *Future:* simplify the Drive upload setup so anyone can configure it themselves (productizing). Not started.
 
