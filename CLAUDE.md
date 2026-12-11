@@ -61,6 +61,9 @@ The scheduled briefing the user listens to is **NOT** produced by the `.app` bun
 - Live state/output dir: `~/Library/Application Support/Daily Audio Briefing/`
   (`scheduler_daemon.log`, `custom_instructions.txt`, `channels.txt`, `sources.json`, `Week_N_YYYY/`).
 
+### Audio switch
+Scheduled briefing audio (gate, TTS, MP3, Drive upload) runs only with `AUDIO_ENABLED=1` (env or `.env`); default off = text only, one "Audio paused" log line per run. `scheduler.audio_enabled()`.
+
 ### Briefing summarization path (the one that matters)
 `scheduler._execute_pipeline_task()` → `SourceFetcher.fetch_all_sources()` →
 `source_fetcher._summarize_youtube()`. The manual "Get Summaries" button uses

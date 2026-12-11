@@ -74,6 +74,18 @@ The app ships an [MCP](https://modelcontextprotocol.io) server so an AI agent on
 - **Column Configuration**: Use config defaults or define custom columns for Sheets export
 - **Live Preview**: Preview how data will look in your spreadsheet before saving
 
+#### Turning audio back on
+
+The scheduled briefing's audio is **paused by default** (since 2026-12-11). Each daily run still fetches your sources, summarizes them and saves the text to `Week_N_YYYY/<date>_News.txt`, and logs one line saying audio is paused. To turn audio back on, add one line to `.env` (dev mode: `daily_audio_briefing/.env`) or the daemon's environment:
+
+```
+AUDIO_ENABLED=1
+```
+
+That re-enables, for the scheduled briefing only: the GPU readiness gate, the Kokoro/gTTS render of the MP3, and the Google Drive upload of the briefing (text + audio) to the task's Drive folder. It is read on every run, so no daemon restart is needed. The Audio page, the Reading List and `dab-mcp` are not affected by this switch.
+
+*Future:* simplify the Drive upload setup so anyone can configure it themselves (productizing). Not started.
+
 ### Web Dashboard
 - **Mobile-Friendly Interface**: Full-featured web app accessible from any device
 - **All Desktop Features**: Summarize, extract, generate audio, and manage scheduler from the browser
