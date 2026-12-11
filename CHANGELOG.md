@@ -5,6 +5,11 @@ All notable changes to the Daily Audio Briefing, newest first. Format follows
 deployed from the working tree, so entries are dated rather than tied to release
 tags.
 
+## 2026-12-11 (Workspace API change prep)
+
+- **feat(scheduler): scheduled briefing audio paused behind `AUDIO_ENABLED` (default off)** (d542a99). With the switch off, each daily run still fetches, summarizes and saves `Week_N_YYYY/<date>_News.txt`, then stops: no readiness gate, no TTS, no MP3, no Drive upload. It commits the dedup caches (so the same items are not re-summarized every day), drops any stale `pending_render.json`, and logs `[Pipeline] Audio paused (AUDIO_ENABLED is off)` every run. Turn it back on with `AUDIO_ENABLED=1` in `.env` (read every run, no restart); see README "Turning audio back on". The RWA and CryptoSum extraction tasks (Sheets) are unaffected. Nothing in this repo writes to the Pontus vault: the briefing only reads Batch/DanGo notes from it, and vault newsletter processing runs separately (`id.bradleystone.newsletters-catchup`). Tests: `tests/test_audio_switch.py`.
+- **feat(mcp)!: removed the agent-triggered Drive upload from `dab-mcp`** (b9dff27). `text_to_audio` / `urls_to_audio` no longer take `upload_to_drive` or `drive_folder`; the server instructions and docstrings now say output lands in the Reading List folder only. `audio_jobs.load_drive_folder_id` and `upload_outputs_to_drive` (MCP-only) are gone with their tests. Reason: from 2027-02-01 Google limits agents calling Workspace REST APIs directly. Old callers that still pass the params get a normal render: FastMCP drops unknown arguments, so nothing breaks and nothing uploads (regression tests assert the schema has no Drive params and that a call with `upload_to_drive=true` never touches `drive_manager`). The scheduled briefing's Drive upload (`scheduler._pipeline_drive_upload`) and Sheets export are untouched.
+
 ## 2026-10-01 (paid Gemini off by default)
 
 ### Changed
