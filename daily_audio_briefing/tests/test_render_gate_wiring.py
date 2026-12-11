@@ -192,6 +192,8 @@ def test_pipeline_gate_defers_and_writes_manifest(tmp_path, monkeypatch):
         def load_api_key(self):
             return "test-key"
     monkeypatch.setattr("file_manager.FileManager", lambda: _FM())
+    # The gate only runs with audio on (AUDIO_ENABLED defaults off).
+    monkeypatch.setenv("AUDIO_ENABLED", "1")
 
     # One enabled source so the "no enabled sources" guard passes (load_sources is
     # called before the checkpoint even on the resume path).

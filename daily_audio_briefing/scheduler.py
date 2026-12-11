@@ -20,6 +20,43 @@ from dataclasses import dataclass, field, asdict
 from enum import Enum
 
 
+# --- Audio switch ---------------------------------------------------------
+# The scheduled briefing's audio side (readiness gate, Kokoro/gTTS render, MP3,
+# Drive upload) runs only when AUDIO_ENABLED is truthy. Default is OFF.
+# Fetch + summarize + the saved text still run every day either way.
+# Set AUDIO_ENABLED=1 in the environment or in the .env next to the data
+# (dev mode: daily_audio_briefing/.env) to turn audio back on.
+AUDIO_ENABLED_ENV = "AUDIO_ENABLED"
+_TRUTHY = ("1", "true", "yes", "on")
+
+
+def audio_enabled(data_dir: Optional[str] = None) -> bool:
+    """True when AUDIO_ENABLED is set truthy in the environment or a .env file.
+
+    Lookup order: process env, then <data_dir>/.env, then the script-dir .env.
+    Read on every call so an edit to .env takes effect on the next run without
+    restarting the daemon.
+    """
+    val = os.environ.get(AUDIO_ENABLED_ENV)
+    if val is None:
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        for env_path in dict.fromkeys(p for p in (
+                os.path.join(data_dir, ".env") if data_dir else None,
+                os.path.join(script_dir, ".env")) if p):
+            try:
+                with open(env_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line.startswith(AUDIO_ENABLED_ENV + "="):
+                            val = line.split("=", 1)[1].split("#", 1)[0].strip().strip("'\"")
+                            break
+            except OSError:
+                continue
+            if val is not None:
+                break
+    return (val or "").strip().lower() in _TRUTHY
+
+
 class ScheduleInterval(Enum):
     """Supported scheduling intervals."""
     HOURLY = "hourly"
@@ -906,6 +943,9 @@ class Scheduler:
     def _execute_pipeline_task(self, task: ScheduledTask):
         """Execute a briefing pipeline task: fetch → summarize → audio → Drive.
 
+        Steps 5-6 (plus the readiness gate) run only when AUDIO_ENABLED is on;
+        with it off (the default) the run stops after saving the text.
+
         Steps:
             1. Load and filter sources from sources.json
             2. Fetch + AI-summarize via SourceFetcher
@@ -919,6 +959,14 @@ class Scheduler:
         from file_manager import FileManager
 
         fm = FileManager()
+
+        # --- Audio switch (AUDIO_ENABLED, default off): one log line every run. ---
+        audio_on = audio_enabled(fm.base_dir)
+        if not audio_on:
+            self._log(task.id, "[Pipeline] Audio paused (AUDIO_ENABLED is off): fetch + summarize + "
+                               "save text only; no TTS, no MP3, no Drive upload. "
+                               "Set AUDIO_ENABLED=1 in .env to resume.")
+
         api_key = fm.load_api_key() or os.environ.get("GEMINI_API_KEY", "")
         if not api_key:
             task.last_result = "Error: No Gemini API key configured"
@@ -1003,6 +1051,14 @@ class Scheduler:
         week_folder = os.path.join(data_dir, f"Week_{week}_{year}")
         summary_path = os.path.join(week_folder, f"{today.isoformat()}_News.txt")
         audio_path = os.path.join(week_folder, f"{today.isoformat()}_News.mp3")
+
+        if not audio_on:
+            # A render deferred before the pause must not keep the 15-min retry alive.
+            self._pipeline_discard_render_manifest(data_dir)
+            if os.path.exists(summary_path):
+                task.last_result = "OK (audio paused): today's summary already saved"
+                self._log(task.id, f"[Pipeline] {task.last_result}")
+                return
 
         # Full checkpoint: both summary + audio already done → just upload.
         if os.path.exists(summary_path) and (self.server_mode or os.path.exists(audio_path)):
@@ -1121,6 +1177,19 @@ class Scheduler:
             with open(summary_path, "w", encoding="utf-8") as f:
                 f.write(text)
             self._log(task.id, f"[Pipeline] Saved summary ({len(text)} chars) to {week_folder}")
+
+            if not audio_on:
+                # Audio paused: the saved text is today's deliverable. Commit the
+                # dedup caches so the same videos/articles/notes are not
+                # re-summarized every day while audio stays off.
+                task.items_extracted = len(items)
+                fetcher.commit_processed_cache()
+                if local_items:
+                    commit_voiced_items(data_dir, local_items)
+                task.last_result = (f"OK (audio paused): {len(items)} items summarized, "
+                                    f"text saved to {os.path.basename(summary_path)}")
+                self._log(task.id, f"[Pipeline] {task.last_result}")
+                return
         else:
             os.makedirs(week_folder, exist_ok=True)
 
